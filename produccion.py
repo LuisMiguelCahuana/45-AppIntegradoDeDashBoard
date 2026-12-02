@@ -555,8 +555,16 @@ def render_materiales():
     st.divider()
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Registros", f"{len(filtrado):,}")
-    k2.metric("Materiales Electrocentro", f"{filtrado['material electrocentro'].ne('').sum():,}")
-    k3.metric("Materiales Menudos", f"{filtrado['material menudos global micha'].ne('').sum():,}")
+    #k2.metric("Materiales Electrocentro", f"{filtrado['material electrocentro'].ne('').sum():,}")
+    #k3.metric("Materiales Menudos", f"{filtrado['material menudos global micha'].ne('').sum():,}")
+    k2.metric(
+        "Materiales Electrocentro",
+        f"{filtrado.loc[filtrado['material electrocentro'].astype(str).str.strip().ne(''), 'material electrocentro'].nunique():,}",
+    )
+    k3.metric(
+        "Materiales Menudos",
+        f"{filtrado.loc[filtrado['material menudos global micha'].astype(str).str.strip().ne(''), 'material menudos global micha'].nunique():,}",
+    )
     k4.metric("Suministros", f"{filtrado.loc[filtrado['suministro'].ne(''), 'suministro'].nunique():,}")
 
     st.subheader("📊 Consumo de materiales de Electrocentro")
