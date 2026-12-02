@@ -387,6 +387,76 @@ def descargar_reporte_materiales(df_detalle, resumen_electro, resumen_menudos):
     )
 
 
+def mostrar_grafico_materiales_paginado(df, titulo, key):
+    """Muestra seis materiales por página y permite recorrer el resto."""
+    if df.empty:
+        st.info("No hay datos para mostrar.")
+        return
+
+    tamano_pagina = 6
+    total_paginas = max(1, (len(df) + tamano_pagina - 1) // tamano_pagina)
+    clave_pagina = f"pagina_{key}"
+    pagina = int(st.session_state.get(clave_pagina, 0))
+    pagina = min(max(pagina, 0), total_paginas - 1)
+    st.session_state[clave_pagina] = pagina
+
+    inicio = pagina * tamano_pagina
+    datos_pagina = df.iloc[inicio:inicio + tamano_pagina].copy()
+
+    fig = px.bar(
+        datos_pagina,
+        x="material",
+        y="cantidad_total",
+        text="cantidad_total",
+        title=titulo,
+    )
+    fig.update_layout(
+        xaxis_title="Material",
+        yaxis_title="Cantidad",
+        xaxis_tickangle=-35,
+        margin=dict(l=55, r=25, t=65, b=125),
+    )
+    fig.update_traces(
+        textposition="outside",
+        cliponaxis=False,
+        hovertemplate="Material: %{x}<br>Cantidad: %{y:,.3f}<extra></extra>",
+    )
+    maximo = pd.to_numeric(datos_pagina["cantidad_total"], errors="coerce").fillna(0).max()
+    fig.update_yaxes(range=[0, float(maximo) * 1.25 if maximo > 0 else 1])
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={"displaylogo": False, "scrollZoom": False},
+    )
+
+    anterior, indicador, siguiente = st.columns([1, 3, 1])
+    with anterior:
+        if st.button(
+            "◀ Anterior",
+            key=f"{key}_anterior",
+            disabled=pagina == 0,
+            use_container_width=True,
+        ):
+            st.session_state[clave_pagina] = pagina - 1
+            st.rerun()
+    with indicador:
+        st.markdown(
+            f"<p style='text-align:center'>Mostrando materiales "
+            f"{inicio + 1}–{inicio + len(datos_pagina)} de {len(df)} "
+            f"(página {pagina + 1} de {total_paginas})</p>",
+            unsafe_allow_html=True,
+        )
+    with siguiente:
+        if st.button(
+            "Siguiente ▶",
+            key=f"{key}_siguiente",
+            disabled=pagina >= total_paginas - 1,
+            use_container_width=True,
+        ):
+            st.session_state[clave_pagina] = pagina + 1
+            st.rerun()
+
+
 def render_materiales():
     """Interfaz independiente para consultar y reportar los materiales."""
     st.title("📦 REPORTE DE MATERIALES")
@@ -467,72 +537,9 @@ def render_materiales():
 
     df_periodo = df_unidad[df_unidad["periodo"] == periodo].copy()
 
-    # 3. Zona: depende de la unidad y del periodo seleccionados.
-    zonas = opciones_unicas(df_periodo["zona"])
-    if not zonas:
-        st.warning("No hay zonas registradas para la unidad y periodo seleccionados.")
-        return
-    opciones_zona = ["TODAS"] + zonas
-    if st.session_state.get("material_zona") not in opciones_zona:
-        st.session_state["material_zona"] = "TODAS"
-
-    zona = st.sidebar.selectbox(
-        "🗺️ Zona",
-        options=opciones_zona,
-        key="material_zona",
-    )
-
-    zona_anterior = st.session_state.get("_material_zona_anterior")
-    if zona_anterior is not None and zona != zona_anterior:
-        for clave in ("material_cuadrilla", "material_fecha"):
-            st.session_state.pop(clave, None)
-    st.session_state["_material_zona_anterior"] = zona
-
-    df_zona = (
-        df_periodo.copy()
-        if zona == "TODAS"
-        else df_periodo[df_periodo["zona"] == zona].copy()
-    )
-
-    # 4. Cuadrilla: depende de la zona elegida (o de todas las zonas).
-    cuadrillas = opciones_unicas(df_zona["cuadrilla"])
-    if not cuadrillas:
-        st.warning("No hay cuadrillas registradas para la zona seleccionada.")
-        return
-    opciones_cuadrilla = ["TODAS"] + cuadrillas
-    if st.session_state.get("material_cuadrilla") not in opciones_cuadrilla:
-        st.session_state["material_cuadrilla"] = "TODAS"
-
-    cuadrilla = st.sidebar.selectbox(
-        "👷 Cuadrilla",
-        options=opciones_cuadrilla,
-        key="material_cuadrilla",
-    )
-
-    # 5. Fecha: se limita a los registros de los filtros anteriores.
-    df_cuadrilla = (
-        df_zona.copy()
-        if cuadrilla == "TODAS"
-        else df_zona[df_zona["cuadrilla"] == cuadrilla].copy()
-    )
-    fechas = sorted(
-        df_cuadrilla["fecha"].dropna().dt.strftime("%Y-%m-%d").unique().tolist()
-    )
-    opciones_fecha = ["TODAS"] + fechas
-    if st.session_state.get("material_fecha") not in opciones_fecha:
-        st.session_state["material_fecha"] = "TODAS"
-
-    fecha = st.sidebar.selectbox(
-        "📆 Fecha",
-        options=opciones_fecha,
-        key="material_fecha",
-    )
-
-    filtrado = df_cuadrilla.copy()
-    if fecha != "TODAS":
-        filtrado = filtrado[
-            filtrado["fecha"].dt.strftime("%Y-%m-%d") == fecha
-        ]
+    # En Materiales solo se muestran los filtros de Unidad de negocio y Periodo.
+    # Los reportes incluyen todas las zonas, cuadrillas y fechas del periodo elegido.
+    filtrado = df_periodo.copy()
 
     if filtrado.empty:
         st.info("No hay materiales para los filtros seleccionados.")
@@ -558,13 +565,11 @@ def render_materiales():
     else:
         pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
         with pesta_grafico:
-            fig = px.bar(
-                resumen_electro.head(25), x="material", y="cantidad_total",
-                text="cantidad_total", title="Cantidad utilizada por material",
+            mostrar_grafico_materiales_paginado(
+                resumen_electro,
+                "Cantidad utilizada por material",
+                "electrocentro",
             )
-            fig.update_layout(xaxis_title="Material", yaxis_title="Cantidad")
-            fig.update_traces(textposition="outside", cliponaxis=False)
-            st.plotly_chart(fig, use_container_width=True)
         with pesta_tabla:
             st.dataframe(resumen_electro, use_container_width=True, hide_index=True)
 
@@ -574,13 +579,11 @@ def render_materiales():
     else:
         pesta_grafico_m, pesta_tabla_m = st.tabs(["📊 Gráfico", "📋 Tabla"])
         with pesta_grafico_m:
-            fig_m = px.bar(
-                resumen_menudos.head(25), x="material", y="cantidad_total",
-                text="cantidad_total", title="Cantidad de menudos utilizada por material",
+            mostrar_grafico_materiales_paginado(
+                resumen_menudos,
+                "Cantidad de menudos utilizada por material",
+                "menudos",
             )
-            fig_m.update_layout(xaxis_title="Material", yaxis_title="Cantidad")
-            fig_m.update_traces(textposition="outside", cliponaxis=False)
-            st.plotly_chart(fig_m, use_container_width=True)
         with pesta_tabla_m:
             st.dataframe(resumen_menudos, use_container_width=True, hide_index=True)
 
