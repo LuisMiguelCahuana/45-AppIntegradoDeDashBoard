@@ -584,6 +584,114 @@ def render_materiales():
         with pesta_tabla_m:
             st.dataframe(resumen_menudos, use_container_width=True, hide_index=True)
 
+    # Reporte adicional 1: cantidad de menudos por zona.
+    st.divider()
+    st.subheader("🗺️ Cantidad de menudos por zona")
+    menudos_con_zona = filtrado[
+        filtrado["material menudos global micha"].astype(str).str.strip().ne("")
+        & filtrado["zona"].astype(str).str.strip().ne("")
+    ].copy()
+    if menudos_con_zona.empty:
+        st.info("No hay consumos de menudos asociados a zonas en los filtros seleccionados.")
+    else:
+        cantidad_zona = (
+            menudos_con_zona.groupby("zona", as_index=False)
+            .agg(
+                cantidad_total=("cantidad menudos", "sum"),
+                registros=("cantidad menudos", "size"),
+                materiales=("material menudos global micha", "nunique"),
+                cuadrillas=("cuadrilla", "nunique"),
+            )
+            .sort_values("cantidad_total", ascending=False)
+        )
+        pesta_zona_grafico, pesta_zona_tabla = st.tabs(
+            ["📊 Gráfico por zona", "📋 Tabla por zona"]
+        )
+        with pesta_zona_grafico:
+            fig_zona_menudos = px.bar(
+                cantidad_zona,
+                x="zona",
+                y="cantidad_total",
+                text="cantidad_total",
+                custom_data=["registros", "materiales", "cuadrillas"],
+                title="Cantidad de menudos utilizada por zona",
+            )
+            fig_zona_menudos.update_traces(
+                textposition="outside",
+                cliponaxis=False,
+                hovertemplate=(
+                    "Zona: %{x}<br>"
+                    "Cantidad: %{y:,.3f}<br>"
+                    "Registros: %{customdata[0]}<br>"
+                    "Materiales: %{customdata[1]}<br>"
+                    "Cuadrillas: %{customdata[2]}"
+                    "<extra></extra>"
+                ),
+            )
+            fig_zona_menudos.update_layout(
+                xaxis_title="Zona",
+                yaxis_title="Cantidad de menudos",
+            )
+            st.plotly_chart(fig_zona_menudos, use_container_width=True)
+        with pesta_zona_tabla:
+            st.dataframe(cantidad_zona, use_container_width=True, hide_index=True)
+
+    # Reporte adicional 2: cantidad de menudos por cuadrilla.
+    st.divider()
+    st.subheader("👷 Cantidad de menudos por cuadrilla")
+    menudos_con_cuadrilla = filtrado[
+        filtrado["material menudos global micha"].astype(str).str.strip().ne("")
+        & filtrado["cuadrilla"].astype(str).str.strip().ne("")
+    ].copy()
+    if menudos_con_cuadrilla.empty:
+        st.info("No hay consumos de menudos asociados a cuadrillas en los filtros seleccionados.")
+    else:
+        cantidad_cuadrilla_menudos = (
+            menudos_con_cuadrilla.groupby("cuadrilla", as_index=False)
+            .agg(
+                cantidad_total=("cantidad menudos", "sum"),
+                registros=("cantidad menudos", "size"),
+                materiales=("material menudos global micha", "nunique"),
+                zonas=("zona", "nunique"),
+            )
+            .sort_values("cantidad_total", ascending=False)
+        )
+        pesta_cuadrilla_grafico, pesta_cuadrilla_tabla = st.tabs(
+            ["📊 Gráfico por cuadrilla", "📋 Tabla por cuadrilla"]
+        )
+        with pesta_cuadrilla_grafico:
+            fig_cuadrilla_menudos = px.bar(
+                cantidad_cuadrilla_menudos,
+                x="cuadrilla",
+                y="cantidad_total",
+                text="cantidad_total",
+                custom_data=["registros", "materiales", "zonas"],
+                title="Cantidad de menudos utilizada por cuadrilla",
+            )
+            fig_cuadrilla_menudos.update_traces(
+                textposition="outside",
+                cliponaxis=False,
+                hovertemplate=(
+                    "Cuadrilla: %{x}<br>"
+                    "Cantidad: %{y:,.3f}<br>"
+                    "Registros: %{customdata[0]}<br>"
+                    "Materiales: %{customdata[1]}<br>"
+                    "Zonas: %{customdata[2]}"
+                    "<extra></extra>"
+                ),
+            )
+            fig_cuadrilla_menudos.update_layout(
+                xaxis_title="Cuadrilla",
+                yaxis_title="Cantidad de menudos",
+            )
+            st.plotly_chart(fig_cuadrilla_menudos, use_container_width=True)
+        with pesta_cuadrilla_tabla:
+            st.dataframe(
+                cantidad_cuadrilla_menudos,
+                use_container_width=True,
+                hide_index=True,
+            )
+
     st.divider()
     st.subheader("📋 Detalle de materiales")
     detalle = filtrado[COLUMNAS_MATERIALES].copy()
