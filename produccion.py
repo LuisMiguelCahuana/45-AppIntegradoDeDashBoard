@@ -235,6 +235,271 @@ def cargar_datos():
     return df.reset_index(drop=True)
 
 
+
+# ============================================================
+# DATOS Y REPORTES DE MATERIALES
+# ============================================================
+
+COLUMNAS_MATERIALES = [
+    "unidad_negocio",
+    "periodo",
+    "fecha",
+    "suministro",
+    "cuadrilla",
+    "zona",
+    "material electrocentro",
+    "cantidad",
+    "material menudos global micha",
+    "cantidad menudos",
+    "hoja_origen",
+]
+
+
+def convertir_numero_material(valor):
+    """Convierte cantidades con coma decimal o punto decimal."""
+    if pd.isna(valor):
+        return None
+    texto = str(valor).strip().replace(" ", "")
+    if not texto or texto.upper() in {"NAN", "NONE", "-"}:
+        return None
+    if "," in texto and "." in texto:
+        if texto.rfind(",") > texto.rfind("."):
+            texto = texto.replace(".", "").replace(",", ".")
+        else:
+            texto = texto.replace(",", "")
+    elif "," in texto:
+        texto = texto.replace(",", ".")
+    try:
+        return float(texto)
+    except (ValueError, TypeError):
+        return None
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner="Cargando materiales desde Google Sheets...")
+def cargar_materiales():
+    """Lee y procesa exclusivamente la pestaña MATERIALES."""
+    if "gcp_service_account" not in st.secrets:
+        raise ValueError(
+            "Falta configurar gcp_service_account en los Secrets de Streamlit."
+        )
+
+    cliente = gspread.service_account_from_dict(
+        dict(st.secrets["gcp_service_account"]), scopes=SCOPES
+    )
+    hoja = cliente.open_by_key(SPREADSHEET_ID).worksheet("MATERIALES")
+    valores = hoja.get_all_values()
+
+    if not valores:
+        raise ValueError("La hoja MATERIALES está vacía.")
+
+    encabezados = [
+        str(col).replace("\ufeff", "").replace("\xa0", " ")
+        .strip().lower().replace("_", " ")
+        for col in valores[0]
+    ]
+    encabezados = [re.sub(r"\s+", " ", col) for col in encabezados]
+
+    # Aceptar encabezados con guion bajo o espacios, conservando los nombres
+    # de salida solicitados en el reporte.
+    equivalencias = {
+        "unidad negocio": "unidad_negocio",
+        "unidad de negocio": "unidad_negocio",
+        "unidad_negocio": "unidad_negocio",
+        "material electrocentro": "material electrocentro",
+        "material menudos global micha": "material menudos global micha",
+        "cantidad menudos": "cantidad menudos",
+        "hoja origen": "hoja_origen",
+        "hoja_origen": "hoja_origen",
+    }
+    encabezados = [equivalencias.get(c, c) for c in encabezados]
+
+    faltantes = [c for c in COLUMNAS_MATERIALES if c not in encabezados]
+    if faltantes:
+        raise ValueError(
+            f"Faltan columnas en la hoja MATERIALES: {faltantes}. "
+            f"Encabezados encontrados: {encabezados}"
+        )
+
+    # Asegurar filas con la misma cantidad de celdas que los encabezados.
+    filas = [
+        (fila + [""] * len(encabezados))[:len(encabezados)]
+        for fila in valores[1:]
+    ]
+    dfm = pd.DataFrame(filas, columns=encabezados)
+    dfm = dfm[COLUMNAS_MATERIALES].copy()
+    dfm = dfm.replace(r"^\s*$", pd.NA, regex=True).dropna(how="all")
+
+    for col in [
+        "unidad_negocio", "periodo", "suministro", "cuadrilla",
+        "zona", "material electrocentro",
+        "material menudos global micha", "hoja_origen"
+    ]:
+        dfm[col] = dfm[col].fillna("").astype(str).str.strip()
+
+    # Mantener periodo y suministro como texto para no perder ceros iniciales.
+    dfm["periodo"] = dfm["periodo"].str.replace(r"\.0$", "", regex=True)
+    dfm["suministro"] = dfm["suministro"].str.replace(r"\.0$", "", regex=True)
+    dfm["fecha"] = pd.to_datetime(
+        dfm["fecha"], format="mixed", dayfirst=True, errors="coerce"
+    )
+    dfm["cantidad"] = dfm["cantidad"].apply(convertir_numero_material)
+    dfm["cantidad menudos"] = dfm["cantidad menudos"].apply(convertir_numero_material)
+
+    return dfm.reset_index(drop=True)
+
+
+def resumen_por_material(df, columna_material, columna_cantidad):
+    """Agrupa el consumo por descripción de material."""
+    datos = df[df[columna_material].astype(str).str.strip() != ""].copy()
+    if datos.empty:
+        return pd.DataFrame(columns=["material", "cantidad_total", "registros"])
+    resumen = (
+        datos.groupby(columna_material, dropna=False)
+        .agg(
+            cantidad_total=(columna_cantidad, "sum"),
+            registros=(columna_cantidad, "size"),
+        )
+        .reset_index()
+        .rename(columns={columna_material: "material"})
+        .sort_values("cantidad_total", ascending=False)
+    )
+    resumen["cantidad_total"] = resumen["cantidad_total"].fillna(0)
+    return resumen
+
+
+def descargar_reporte_materiales(df_detalle, resumen_electro, resumen_menudos):
+    """Descarga el detalle y los dos resúmenes en un solo libro Excel."""
+    salida = io.BytesIO()
+    with pd.ExcelWriter(salida, engine="openpyxl") as writer:
+        detalle = df_detalle.copy()
+        if "fecha" in detalle.columns:
+            detalle["fecha"] = detalle["fecha"].dt.strftime("%Y-%m-%d")
+        detalle.to_excel(writer, index=False, sheet_name="Detalle")
+        resumen_electro.to_excel(writer, index=False, sheet_name="Electrocentro")
+        resumen_menudos.to_excel(writer, index=False, sheet_name="Menudos")
+    st.download_button(
+        label="📥 Descargar reporte de materiales (Excel)",
+        data=salida.getvalue(),
+        file_name=f"reporte_materiales_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+        key="descargar_reporte_materiales",
+    )
+
+
+def render_materiales():
+    """Interfaz independiente para consultar y reportar los materiales."""
+    st.title("📦 REPORTE DE MATERIALES")
+    st.caption("Fuente: Google Sheets · Pestaña MATERIALES")
+
+    col_refrescar, col_info = st.columns([1, 3])
+    with col_refrescar:
+        if st.button("🔄 Actualizar materiales", use_container_width=True):
+            cargar_materiales.clear()
+            st.rerun()
+    with col_info:
+        st.caption("La información se almacena en caché durante 30 minutos.")
+
+    try:
+        dfm = cargar_materiales()
+    except Exception as error:
+        st.error(f"No se pudieron cargar los materiales: {error}")
+        return
+
+    if dfm.empty:
+        st.warning("La hoja MATERIALES no contiene registros.")
+        return
+
+    # Filtros propios de esta pestaña; no interfieren con producción.
+    f1, f2, f3 = st.columns(3)
+    unidades = sorted([x for x in dfm["unidad_negocio"].unique() if x])
+    periodos = sorted([x for x in dfm["periodo"].unique() if x])
+    unidad = f1.selectbox("🏢 Unidad de negocio", ["TODOS"] + unidades,
+                          key="material_unidad")
+    periodo = f2.selectbox(
+        "📅 Periodo", ["TODOS"] + periodos,
+        format_func=lambda x: "Todos los periodos" if x == "TODOS" else formatear_periodo(x),
+        key="material_periodo",
+    )
+    cuadrillas = sorted([x for x in dfm["cuadrilla"].unique() if x])
+    cuadrilla = f3.selectbox("👷 Cuadrilla", ["TODOS"] + cuadrillas,
+                             key="material_cuadrilla")
+
+    f4, f5 = st.columns(2)
+    zonas = sorted([x for x in dfm["zona"].unique() if x])
+    zona = f4.selectbox("🗺️ Zona", ["TODAS"] + zonas, key="material_zona")
+    fechas = sorted(dfm["fecha"].dropna().dt.strftime("%Y-%m-%d").unique().tolist())
+    fecha = f5.selectbox("📆 Fecha", ["TODAS"] + fechas, key="material_fecha")
+
+    filtrado = dfm.copy()
+    if unidad != "TODOS":
+        filtrado = filtrado[filtrado["unidad_negocio"] == unidad]
+    if periodo != "TODOS":
+        filtrado = filtrado[filtrado["periodo"] == periodo]
+    if cuadrilla != "TODOS":
+        filtrado = filtrado[filtrado["cuadrilla"] == cuadrilla]
+    if zona != "TODAS":
+        filtrado = filtrado[filtrado["zona"] == zona]
+    if fecha != "TODAS":
+        filtrado = filtrado[filtrado["fecha"].dt.strftime("%Y-%m-%d") == fecha]
+
+    if filtrado.empty:
+        st.info("No hay materiales para los filtros seleccionados.")
+        return
+
+    resumen_electro = resumen_por_material(
+        filtrado, "material electrocentro", "cantidad"
+    )
+    resumen_menudos = resumen_por_material(
+        filtrado, "material menudos global micha", "cantidad menudos"
+    )
+
+    st.divider()
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Registros", f"{len(filtrado):,}")
+    k2.metric("Materiales Electrocentro", f"{filtrado['material electrocentro'].ne('').sum():,}")
+    k3.metric("Materiales Menudos", f"{filtrado['material menudos global micha'].ne('').sum():,}")
+    k4.metric("Suministros", f"{filtrado.loc[filtrado['suministro'].ne(''), 'suministro'].nunique():,}")
+
+    st.subheader("📊 Consumo de materiales de Electrocentro")
+    if resumen_electro.empty:
+        st.info("No hay materiales de Electrocentro en los filtros seleccionados.")
+    else:
+        pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
+        with pesta_grafico:
+            fig = px.bar(
+                resumen_electro.head(25), x="material", y="cantidad_total",
+                text="cantidad_total", title="Cantidad utilizada por material",
+            )
+            fig.update_layout(xaxis_title="Material", yaxis_title="Cantidad")
+            fig.update_traces(textposition="outside", cliponaxis=False)
+            st.plotly_chart(fig, use_container_width=True)
+        with pesta_tabla:
+            st.dataframe(resumen_electro, use_container_width=True, hide_index=True)
+
+    st.subheader("🧰 Consumo de materiales de Menudos Global Micha")
+    if resumen_menudos.empty:
+        st.info("No hay materiales de Menudos Global Micha en los filtros seleccionados.")
+    else:
+        pesta_grafico_m, pesta_tabla_m = st.tabs(["📊 Gráfico", "📋 Tabla"])
+        with pesta_grafico_m:
+            fig_m = px.bar(
+                resumen_menudos.head(25), x="material", y="cantidad_total",
+                text="cantidad_total", title="Cantidad de menudos utilizada por material",
+            )
+            fig_m.update_layout(xaxis_title="Material", yaxis_title="Cantidad")
+            fig_m.update_traces(textposition="outside", cliponaxis=False)
+            st.plotly_chart(fig_m, use_container_width=True)
+        with pesta_tabla_m:
+            st.dataframe(resumen_menudos, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.subheader("📋 Detalle de materiales")
+    detalle = filtrado[COLUMNAS_MATERIALES].copy()
+    st.dataframe(detalle, use_container_width=True, hide_index=True)
+    descargar_reporte_materiales(detalle, resumen_electro, resumen_menudos)
+
+
 def formatear_periodo(valor):
     texto = str(valor).strip()
 
@@ -388,803 +653,813 @@ def mostrar_grafico(fig):
     )
 def render():
     st.sidebar.title("🔎 Filtros")
-    if st.sidebar.button("🔄 Refrescar datos", use_container_width=True):
+    if st.sidebar.button("🔄 Refrescar datos", key="refrescar_produccion", use_container_width=True):
         cargar_datos.clear()
+        cargar_materiales.clear()
 
     st.sidebar.caption("La lectura se actualiza cada 30 minutos o al refrescar.")
 
-    try:
-        df = cargar_datos()
-    except Exception as e:
-        mensaje = str(e)
-        if es_error_cuota_google(e) or "limitando temporalmente" in mensaje.lower():
-            st.warning(
-                "Los datos de Google Sheets no están disponibles temporalmente "
-                "por límite de solicitudes. El dashboard reutilizará la última "
-                "lectura correcta cuando exista. Espera unos minutos antes de "
-                "volver a actualizar."
-            )
+    tab_produccion, tab_materiales = st.tabs(["📈 Producción", "📦 Materiales"])
+
+    # Renderizar primero materiales para que siga disponible aunque producción
+    # detenga su propio flujo por falta de filtros seleccionados.
+    with tab_materiales:
+        render_materiales()
+
+    with tab_produccion:
+        try:
+            df = cargar_datos()
+        except Exception as e:
+            mensaje = str(e)
+            if es_error_cuota_google(e) or "limitando temporalmente" in mensaje.lower():
+                st.warning(
+                    "Los datos de Google Sheets no están disponibles temporalmente "
+                    "por límite de solicitudes. El dashboard reutilizará la última "
+                    "lectura correcta cuando exista. Espera unos minutos antes de "
+                    "volver a actualizar."
+                )
+            else:
+                st.error(f"No se pudo cargar el reporte de producción: {mensaje}")
+            df = None
+
+        if df is None:
+            pass
+        elif df.empty:
+            st.warning("No hay registros en el consolidado todavía.")
         else:
-            st.error(f"No se pudo cargar el reporte de producción: {mensaje}")
-        st.stop()
-
-    if df.empty:
-        st.warning("No hay registros en el consolidado todavía.")
-        st.stop()
-
-    # La fecha original se conserva para los filtros.
-    df["_fecha_dt"] = pd.to_datetime(
-        df["fecha"],
-        format="mixed",
-        dayfirst=True,
-        errors="coerce",
-    )
-
-
-    # ============================================================
-    # BARRA LATERAL: FILTROS
-    # ============================================================
-
-    # ------------------------------------------------------------
-    # FILTRO POR UNIDAD DE NEGOCIO
-    # ------------------------------------------------------------
-
-    unidades_disponibles = sorted(
-        df["unidad_negocio"]
-        .dropna()
-        .astype(str)
-        .str.strip()
-        .unique()
-        .tolist()
-    )
-
-    unidad_seleccionada = st.sidebar.selectbox(
-        "🏢 UnidadNegocio",
-        options=["Seleccione"] + unidades_disponibles,
-        index=0,
-        key="filtro_unidad_negocio",
-    )
-
-    # No mostrar reportes hasta que se seleccione una sola unidad.
-    if unidad_seleccionada == "Seleccione":
-        st.info("Seleccione una unidad de negocio para visualizar la producción.")
-        st.stop()
-
-    # Filtrar los datos únicamente por la unidad seleccionada.
-    df = df[
-        df["unidad_negocio"].astype(str).str.strip() == unidad_seleccionada
-    ].copy()
-
-    # ------------------------------------------------------------
-    # 1. FILTRO POR PERIODO
-    # ------------------------------------------------------------
-
-    periodos_disponibles = (
-        df["periodo"]
-        .astype(str)
-        .str.strip()
-        .replace("", pd.NA)
-        .dropna()
-        .unique()
-    )
-
-    periodos_ordenados = sorted(
-        periodos_disponibles,
-        key=lambda p: (formatear_periodo(p), p),
-    )
-
-    opciones_periodo = ["Seleccione"] + periodos_ordenados
-
-    periodo_filtro = st.sidebar.selectbox(
-        "📅 Periodo (Año y mes)",
-        options=opciones_periodo,
-        index=0,
-        format_func=lambda valor: (
-            "Seleccione" if valor == "Seleccione"
-            else formatear_periodo(valor)
-        ),
-        key="filtro_periodo",
-    )
-
-    # No mostrar reportes hasta que se seleccione un único periodo.
-    if periodo_filtro == "Seleccione":
-        st.info("Seleccione un periodo para visualizar la producción.")
-        st.stop()
-
-    # ------------------------------------------------------------
-    # 2. FILTRO POR FECHA: VALORES ÚNICOS SEGÚN EL PERIODO
-    # ------------------------------------------------------------
-
-    df_periodo = df[
-        df["periodo"].astype(str).str.strip()
-        == str(periodo_filtro).strip()
-    ].copy()
-
-    fechas_disponibles = (
-        df_periodo["fecha"]
-        .dropna()
-        .astype(str)
-        .str.strip()
-    )
-
-    fechas_disponibles = fechas_disponibles[
-        fechas_disponibles != ""
-    ].drop_duplicates().tolist()
-
-    opciones_fecha = ["TODOS"] + sorted(fechas_disponibles)
-
-    fecha_opcion = st.sidebar.selectbox(
-        "📆 Fecha",
-        options=opciones_fecha,
-        index=0,
-    )
-
-    fecha_filtro = None if fecha_opcion == "TODOS" else fecha_opcion
-
-    # ------------------------------------------------------------
-    # 3. FILTROS ADICIONALES
-    # ------------------------------------------------------------
-
-    procesos_disponibles = sorted(
-        df_periodo["proceso"]
-        .dropna()
-        .astype(str)
-        .str.strip()
-        .unique()
-    )
-
-    procesos_filtro = st.sidebar.multiselect(
-        "⚙️ Proceso",
-        options=procesos_disponibles,
-        default=procesos_disponibles,
-        format_func=etiqueta_filtro,
-    )
-
-    zonas_disponibles = sorted(
-        df_periodo["zona"]
-        .dropna()
-        .astype(str)
-        .str.strip()
-        .unique()
-    )
-
-    zonas_filtro = st.sidebar.multiselect(
-        "🗺️ Zona",
-        options=zonas_disponibles,
-        default=zonas_disponibles,
-        format_func=etiqueta_filtro,
-    )
-
-    cuadrillas_disponibles = sorted(
-        df_periodo["cuadrilla"]
-        .dropna()
-        .astype(str)
-        .str.strip()
-        .unique()
-    )
-
-    cuadrillas_filtro = st.sidebar.multiselect(
-        "👷 Cuadrilla / Técnico",
-        options=cuadrillas_disponibles,
-        default=cuadrillas_disponibles,
-        format_func=etiqueta_filtro,
-    )
-
-    # ------------------------------------------------------------
-    # APLICAR FILTROS
-    # ------------------------------------------------------------
-
-    df_filtrado = df_periodo.copy()
-
-    if fecha_filtro is not None:
-        df_filtrado = df_filtrado[
-            df_filtrado["fecha"].astype(str).str.strip()
-            == fecha_filtro
-        ]
-
-    df_filtrado = df_filtrado[
-        df_filtrado["proceso"].astype(str).str.strip().isin(procesos_filtro)
-        & df_filtrado["zona"].astype(str).str.strip().isin(zonas_filtro)
-        & df_filtrado["cuadrilla"].astype(str).str.strip().isin(cuadrillas_filtro)
-    ]
-
-    if df_filtrado.empty:
-        st.info("Seleccione una o mas unidades de negocio")
-        st.stop()
-
-
-    # ============================================================
-    # ENCABEZADO E INDICADORES
-    # ============================================================
-
-    titulo_periodo = formatear_periodo(periodo_filtro)
-
-    titulo_fecha = (
-        " - " + str(fecha_filtro)
-        if fecha_filtro is not None
-        else ""
-    )
-
-    st.title("📈 REPORTES DE PRODUCCIÓN")
-
-    titulo_unidad = unidad_seleccionada
-
-    st.caption(
-        f"🏢 {titulo_unidad} | "
-        f"📅 {titulo_periodo}{titulo_fecha}"
-    )
-
-    # ============================================================
-    # FILA INDEPENDIENTE: META MENSUAL Y AVANCE ESPERADO
-    # ============================================================
-
-    clave_unidad = normalizar_texto(unidad_seleccionada)
-    meta_mensual = METAS_MENSUALES.get(clave_unidad)
-
-    fecha_actual = datetime.now()
-
-    # Determinar el año y mes seleccionados. Se priorizan las fechas reales
-    # asociadas al periodo y, si no existen, se interpreta el código YYYYMM.
-    fechas_periodo_validas = df_periodo["_fecha_dt"].dropna()
-    if not fechas_periodo_validas.empty:
-        periodos_calendario = fechas_periodo_validas.dt.to_period("M").unique()
-    else:
-        periodos_calendario = []
-
-    if len(periodos_calendario) == 1:
-        anio_periodo = int(periodos_calendario[0].year)
-        mes_periodo = int(periodos_calendario[0].month)
-    elif re.fullmatch(r"\d{6}", str(periodo_filtro).strip()):
-        anio_periodo = int(str(periodo_filtro).strip()[:4])
-        mes_periodo = int(str(periodo_filtro).strip()[4:6])
-    else:
-        # Último recurso: extraer año y mes de un periodo expresado como texto.
-        fecha_periodo = pd.to_datetime(
-            str(periodo_filtro), errors="coerce", dayfirst=True
-        )
-        if pd.isna(fecha_periodo):
-            st.error(
-                f"No se pudo identificar el mes y año del periodo "
-                f"seleccionado: {periodo_filtro}."
-            )
-            st.stop()
-        anio_periodo = int(fecha_periodo.year)
-        mes_periodo = int(fecha_periodo.month)
-
-    dias_mes = calendar.monthrange(anio_periodo, mes_periodo)[1]
-    periodo_seleccionado = (anio_periodo, mes_periodo)
-    periodo_actual = (fecha_actual.year, fecha_actual.month)
-
-    if periodo_seleccionado < periodo_actual:
-        # Mes ya concluido: considerar todos sus días calendario.
-        dia_transcurrido = dias_mes
-        texto_corte_periodo = "al cierre del mes"
-    elif periodo_seleccionado == periodo_actual:
-        # Mes en curso: considerar únicamente el día actual.
-        dia_transcurrido = fecha_actual.day
-        texto_corte_periodo = f"al día {dia_transcurrido}"
-    else:
-        # Periodo futuro: todavía no hay días transcurridos.
-        dia_transcurrido = 0
-        texto_corte_periodo = "antes del inicio del mes"
-
-    if meta_mensual is None:
-        st.warning(
-            f"No se ha configurado una meta mensual fija para "
-            f"{unidad_seleccionada}."
-        )
-        monto_esperado = 0.0
-        porcentaje_esperado = 0.0
-        porcentaje_avance = 0.0
-    else:
-        monto_esperado = (
-            (meta_mensual / dias_mes) * dia_transcurrido
-            if dias_mes > 0 else 0.0
-        )
-
-        # Porcentaje esperado: monto esperado acumulado / meta mensual.
-        porcentaje_esperado = (
-            (monto_esperado / meta_mensual) * 100
-            if meta_mensual > 0 else 0.0
-        )
-
-        # Avance real: costo total del conjunto de datos filtrado / meta mensual.
-        costo_total_filtrado = df_filtrado["costo_total"].sum(skipna=True)
-        porcentaje_avance = (
-            (costo_total_filtrado / meta_mensual) * 100
-            if meta_mensual > 0 else 0.0
-        )
-
-    meta_col, monto_dia_col, porcentaje_esperado_col, porcentaje_avance_col = st.columns(4)
-    meta_col.metric(
-        "Meta mensual",
-        f"S/ {meta_mensual:,.2f}" if meta_mensual is not None else "No configurada",
-    )
-    monto_dia_col.metric(
-        f"Monto esperado {texto_corte_periodo}",
-        f"S/ {monto_esperado:,.2f}",
-        help=(
-            "Meta mensual dividida entre los días calendario del mes "
-            "y multiplicada por el día transcurrido."
-        ),
-    )
-    porcentaje_esperado_col.metric(
-        "% esperado de la meta",
-        f"{porcentaje_esperado:,.2f}%",
-        help="Monto esperado acumulado al día actual dividido entre la meta mensual.",
-    )
-    porcentaje_avance_col.metric(
-        "% de Avance",
-        f"{porcentaje_avance:,.2f}%",
-        help="Costo total de los registros filtrados dividido entre la meta mensual.",
-    )
-
-    st.divider()
-
-    c1, c2, c3, c4 = st.columns(4)
-
-    c1.metric("Registros", f"{len(df_filtrado):,}")
-
-    c2.metric(
-        "Cantidad total producida",
-        f"{df_filtrado['cantidad'].sum(skipna=True):,.0f}",
-    )
-
-    c3.metric(
-        "Costo total",
-        f"S/ {df_filtrado['costo_total'].sum(skipna=True):,.2f}",
-    )
-
-    cuadrillas_activas = df_filtrado["cuadrilla"].nunique()
-    c4.metric("Cuadrillas activas", f"{cuadrillas_activas:,}")
-
-
-    # ============================================================
-    # TODOS LOS REPORTES SE MUESTRAN EN LA MISMA PÁGINA
-    # (El selector "Reporte que desea visualizar" fue eliminado)
-    # ============================================================
-
-    # REPORTE: MONTO POR CUADRILLA
-    # Se retiró el reporte duplicado de producción por cuadrilla.
-    # ============================================================
-
-
-    # ============================================================
-
-    st.divider()
-    st.subheader("📊 Monto por cuadrilla")
-
-    monto_cuadrilla = (
-        df_filtrado.groupby("cuadrilla")
-        .agg(
-            monto=("costo_total", "sum"),
-            registros=("cantidad", "size"),
-            cantidad=("cantidad", "sum"),
-            dias_trabajados=(
-                "_fecha_dt",
-                lambda x: x.dropna().dt.normalize().nunique(),
-            ),
-        )
-        .reset_index()
-        .sort_values("monto", ascending=False)
-    )
-
-    monto_cuadrilla = monto_cuadrilla[
-        ["cuadrilla", "monto", "registros", "cantidad", "dias_trabajados"]
-    ]
-
-    pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
-
-    with pesta_grafico:
-        fig_monto = px.bar(
-            monto_cuadrilla,
-            x="cuadrilla",
-            y="monto",
-            color_discrete_sequence=["#d62728"],
-            text=monto_cuadrilla["monto"].apply(etiqueta_costo),
-            custom_data=["monto", "cantidad", "registros"],
-            title="Monto (S/) por cuadrilla",
-        )
-
-        fig_monto.update_traces(
-            hovertemplate=(
-                "Cuadrilla: %{x}<br>"
-                "Monto: S/ %{customdata[0]:,.2f}<br>"
-                "Cantidad producida: %{customdata[1]:,.0f}<br>"
-                "Registros: %{customdata[2]}"
-                "<extra></extra>"
-            ),
-            **estilo_barra_con_costo(monto_cuadrilla["monto"]),
-        )
-
-        fig_monto.update_layout(
-            xaxis_title="Cuadrilla / Técnico",
-            yaxis=dict(title="Monto (S/)"),
-            showlegend=False,
-        )
-
-        fijar_visibilidad_texto(fig_monto)
-        mostrar_grafico(fig_monto)
-
-    with pesta_tabla:
-        monto_cuadrilla_mostrar = monto_cuadrilla.copy()
-        monto_cuadrilla_mostrar["monto"] = (
-            monto_cuadrilla_mostrar["monto"].round(2)
-        )
-
-        st.dataframe(
-            monto_cuadrilla_mostrar,
-            use_container_width=True,
-            hide_index=True,
-        )
-
-        descargar_excel(
-            monto_cuadrilla_mostrar,
-            f"monto_por_cuadrilla_{datetime.now().strftime('%Y%m%d')}.xlsx",
-        )
-
-
-    # ============================================================
-    # REPORTE 4: PRODUCCIÓN POR ZONA
-    # ============================================================
-
-    st.divider()
-    st.subheader("📊 Producción por zona")
-
-    por_zona = (
-        df_filtrado.groupby("zona")
-        .agg(
-            registros=("cantidad", "size"),
-            cantidad=("cantidad", "sum"),
-            costo_total=("costo_total", "sum"),
-        )
-        .reset_index()
-        .sort_values("cantidad", ascending=False)
-    )
-
-    c1, c2 = st.columns([2, 1])
-
-    with c1:
-        fig_zona = px.bar(
-            por_zona,
-            x="zona",
-            y="cantidad",
-            color="zona",
-            color_discrete_map={
-                "UB": "#1f77b4",
-                "UR": "#ff7f0e",
-                "R": "#2ca02c",
-            },
-            text=por_zona["costo_total"].apply(etiqueta_costo),
-            custom_data=["costo_total", "registros"],
-            title="Producción por zona (etiqueta = costo total S/)",
-        )
-
-        fig_zona.update_traces(
-            hovertemplate=(
-                "Zona: %{x}<br>"
-                "Cantidad: %{y:,.0f}<br>"
-                "Costo total: S/ %{customdata[0]:,.2f}<br>"
-                "Registros: %{customdata[1]}"
-                "<extra></extra>"
-            ),
-            **estilo_barra_con_costo(por_zona["cantidad"]),
-        )
-
-        fig_zona.update_layout(
-            showlegend=False,
-            xaxis_title="Zona",
-            yaxis_title="Cantidad",
-        
-            margin=dict(l=10, r=10, t=50, b=10),
-        )
-
-        fijar_visibilidad_texto(fig_zona)
-        mostrar_grafico(fig_zona)
-
-    with c2:
-        por_zona_mostrar = por_zona.copy()
-        por_zona_mostrar["costo_total"] = (
-            por_zona_mostrar["costo_total"].round(2)
-        )
-
-        st.dataframe(
-            por_zona_mostrar,
-            use_container_width=True,
-            hide_index=True,
-        )
-
-        descargar_excel(
-            por_zona_mostrar,
-            f"produccion_por_zona_{datetime.now().strftime('%Y%m%d')}.xlsx",
-        )
-
-
-    # ============================================================
-    # REPORTE 5: PRODUCCIÓN POR PROCESO
-    # ============================================================
-
-    st.divider()
-    st.subheader("📊 Producción por proceso")
-
-    por_proceso = (
-        df_filtrado.groupby("proceso")
-        .agg(
-            registros=("cantidad", "size"),
-            cantidad=("cantidad", "sum"),
-            costo_total=("costo_total", "sum"),
-            cuadrillas=("cuadrilla", "nunique"),
-        )
-        .reset_index()
-        .sort_values("cantidad", ascending=False)
-    )
-
-    pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
-
-    with pesta_grafico:
-        fig_proceso = px.bar(
-            por_proceso,
-            x="proceso",
-            y="cantidad",
-            color="proceso",
-            text=por_proceso["costo_total"].apply(etiqueta_costo),
-            custom_data=["costo_total", "registros", "cuadrillas"],
-            title="Cantidad producida por proceso (etiqueta = costo total S/)",
-        )
-
-        fig_proceso.update_traces(
-            hovertemplate=(
-                "Proceso: %{x}<br>"
-                "Cantidad: %{y:,.0f}<br>"
-                "Costo total: S/ %{customdata[0]:,.2f}<br>"
-                "Registros: %{customdata[1]}<br>"
-                "Cuadrillas: %{customdata[2]}"
-                "<extra></extra>"
-            ),
-            # Los montos deben mostrarse completos también en barras pequeñas.
-            textposition="outside",
-            textfont=dict(size=13),
-            cliponaxis=False,
-        )
-
-        fig_proceso.update_layout(
-            showlegend=False,
-            xaxis_title="Proceso",
-            yaxis_title="Cantidad",
-        
-            margin=dict(l=10, r=10, t=50, b=10),
-        )
-
-        fijar_visibilidad_texto(fig_proceso)
-        fig_proceso.update_layout(uniformtext_mode="show", uniformtext_minsize=12)
-        mostrar_grafico(fig_proceso)
-
-    with pesta_tabla:
-        por_proceso_mostrar = por_proceso.copy()
-        por_proceso_mostrar["costo_total"] = (
-            por_proceso_mostrar["costo_total"].round(2)
-        )
-
-        st.dataframe(
-            por_proceso_mostrar,
-            use_container_width=True,
-            hide_index=True,
-        )
-
-        descargar_excel(
-            por_proceso_mostrar,
-            f"produccion_por_proceso_{datetime.now().strftime('%Y%m%d')}.xlsx",
-        )
-
-
-    # ============================================================
-    # REPORTE 6: TODOS LOS CÓDIGOS DE ACTIVIDAD
-    # ============================================================
-
-    st.divider()
-    st.subheader("📊 Códigos y actividades")
-
-    top_codigos = (
-        df_filtrado.groupby(["codigo", "actividad"])
-        .agg(
-            cantidad=("cantidad", "sum"),
-            costo_total=("costo_total", "sum"),
-        )
-        .reset_index()
-        .sort_values("cantidad", ascending=False)
-    )
-
-    pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
-
-    with pesta_grafico:
-        # La navegación de este fragmento no reejecuta el dashboard completo.
-        @st.fragment
-        def render_codigos_paginados():
-            # Navegación por grupos de cinco columnas para evitar etiquetas comprimidas.
-            columnas_por_pagina = 5
-            total_paginas = max(1, (len(top_codigos) + columnas_por_pagina - 1) // columnas_por_pagina)
-            clave_pagina = "pagina_top_codigos_actividad"
-            if clave_pagina not in st.session_state:
-                st.session_state[clave_pagina] = 0
-            st.session_state[clave_pagina] = min(
-                max(0, st.session_state[clave_pagina]), total_paginas - 1
+            # La fecha original se conserva para los filtros.
+            df["_fecha_dt"] = pd.to_datetime(
+                df["fecha"],
+                format="mixed",
+                dayfirst=True,
+                errors="coerce",
             )
 
-            pagina_actual = st.session_state[clave_pagina]
-            inicio = pagina_actual * columnas_por_pagina
-            top_pagina = top_codigos.iloc[inicio:inicio + columnas_por_pagina].copy()
-            # Las categorías incorporan el nombre de actividad además del código.
-            # Identificador posicional: evita unir columnas con códigos repetidos.
-            top_pagina["_posicion"] = [str(i) for i in range(inicio, inicio + len(top_pagina))]
 
-            fig_top = px.bar(
-                top_pagina,
-                x="_posicion",
-                y="cantidad",
-                color_discrete_sequence=["#9467bd"],
-                text=top_pagina["costo_total"].apply(etiqueta_costo),
-                custom_data=["codigo", "actividad", "costo_total"],
-                title="Códigos y actividades (etiqueta = costo total S/)",
+            # ============================================================
+            # BARRA LATERAL: FILTROS
+            # ============================================================
+
+            # ------------------------------------------------------------
+            # FILTRO POR UNIDAD DE NEGOCIO
+            # ------------------------------------------------------------
+
+            unidades_disponibles = sorted(
+                df["unidad_negocio"]
+                .dropna()
+                .astype(str)
+                .str.strip()
+                .unique()
+                .tolist()
             )
-            fig_top.update_traces(
-                hovertemplate=(
-                    "Código: %{customdata[0]}<br>"
-                    "Actividad: %{customdata[1]}<br>"
-                    "Cantidad: %{y:,.0f}<br>"
-                    "Costo total: S/ %{customdata[2]:,.2f}"
-                    "<extra></extra>"
+
+            unidad_seleccionada = st.sidebar.selectbox(
+                "🏢 UnidadNegocio",
+                options=["Seleccione"] + unidades_disponibles,
+                index=0,
+                key="filtro_unidad_negocio",
+            )
+
+            # No mostrar reportes hasta que se seleccione una sola unidad.
+            if unidad_seleccionada == "Seleccione":
+                st.info("Seleccione una unidad de negocio para visualizar la producción.")
+                st.stop()
+
+            # Filtrar los datos únicamente por la unidad seleccionada.
+            df = df[
+                df["unidad_negocio"].astype(str).str.strip() == unidad_seleccionada
+            ].copy()
+
+            # ------------------------------------------------------------
+            # 1. FILTRO POR PERIODO
+            # ------------------------------------------------------------
+
+            periodos_disponibles = (
+                df["periodo"]
+                .astype(str)
+                .str.strip()
+                .replace("", pd.NA)
+                .dropna()
+                .unique()
+            )
+
+            periodos_ordenados = sorted(
+                periodos_disponibles,
+                key=lambda p: (formatear_periodo(p), p),
+            )
+
+            opciones_periodo = ["Seleccione"] + periodos_ordenados
+
+            periodo_filtro = st.sidebar.selectbox(
+                "📅 Periodo (Año y mes)",
+                options=opciones_periodo,
+                index=0,
+                format_func=lambda valor: (
+                    "Seleccione" if valor == "Seleccione"
+                    else formatear_periodo(valor)
                 ),
-                textposition="outside",
-                textfont=dict(size=12),
-                cliponaxis=False,
+                key="filtro_periodo",
             )
-            etiquetas = [
-                str(codigo) + "<br>" + (
-                    "<br>".join(
-                        str(actividad or "Sin actividad")[i:i+24]
-                        for i in range(0, len(str(actividad or "Sin actividad")), 24)
-                    )
-                )
-                for codigo, actividad in zip(top_pagina["codigo"], top_pagina["actividad"])
+
+            # No mostrar reportes hasta que se seleccione un único periodo.
+            if periodo_filtro == "Seleccione":
+                st.info("Seleccione un periodo para visualizar la producción.")
+                st.stop()
+
+            # ------------------------------------------------------------
+            # 2. FILTRO POR FECHA: VALORES ÚNICOS SEGÚN EL PERIODO
+            # ------------------------------------------------------------
+
+            df_periodo = df[
+                df["periodo"].astype(str).str.strip()
+                == str(periodo_filtro).strip()
+            ].copy()
+
+            fechas_disponibles = (
+                df_periodo["fecha"]
+                .dropna()
+                .astype(str)
+                .str.strip()
+            )
+
+            fechas_disponibles = fechas_disponibles[
+                fechas_disponibles != ""
+            ].drop_duplicates().tolist()
+
+            opciones_fecha = ["TODOS"] + sorted(fechas_disponibles)
+
+            fecha_opcion = st.sidebar.selectbox(
+                "📆 Fecha",
+                options=opciones_fecha,
+                index=0,
+            )
+
+            fecha_filtro = None if fecha_opcion == "TODOS" else fecha_opcion
+
+            # ------------------------------------------------------------
+            # 3. FILTROS ADICIONALES
+            # ------------------------------------------------------------
+
+            procesos_disponibles = sorted(
+                df_periodo["proceso"]
+                .dropna()
+                .astype(str)
+                .str.strip()
+                .unique()
+            )
+
+            procesos_filtro = st.sidebar.multiselect(
+                "⚙️ Proceso",
+                options=procesos_disponibles,
+                default=procesos_disponibles,
+                format_func=etiqueta_filtro,
+            )
+
+            zonas_disponibles = sorted(
+                df_periodo["zona"]
+                .dropna()
+                .astype(str)
+                .str.strip()
+                .unique()
+            )
+
+            zonas_filtro = st.sidebar.multiselect(
+                "🗺️ Zona",
+                options=zonas_disponibles,
+                default=zonas_disponibles,
+                format_func=etiqueta_filtro,
+            )
+
+            cuadrillas_disponibles = sorted(
+                df_periodo["cuadrilla"]
+                .dropna()
+                .astype(str)
+                .str.strip()
+                .unique()
+            )
+
+            cuadrillas_filtro = st.sidebar.multiselect(
+                "👷 Cuadrilla / Técnico",
+                options=cuadrillas_disponibles,
+                default=cuadrillas_disponibles,
+                format_func=etiqueta_filtro,
+            )
+
+            # ------------------------------------------------------------
+            # APLICAR FILTROS
+            # ------------------------------------------------------------
+
+            df_filtrado = df_periodo.copy()
+
+            if fecha_filtro is not None:
+                df_filtrado = df_filtrado[
+                    df_filtrado["fecha"].astype(str).str.strip()
+                    == fecha_filtro
+                ]
+
+            df_filtrado = df_filtrado[
+                df_filtrado["proceso"].astype(str).str.strip().isin(procesos_filtro)
+                & df_filtrado["zona"].astype(str).str.strip().isin(zonas_filtro)
+                & df_filtrado["cuadrilla"].astype(str).str.strip().isin(cuadrillas_filtro)
             ]
-            fig_top.update_xaxes(
-                title="Código y actividad",
-                tickmode="array",
-                tickvals=top_pagina["_posicion"].tolist(),
-                ticktext=etiquetas,
-                tickangle=0,
-                tickfont=dict(size=10),
-                automargin=True,
-            )
-            fig_top.update_layout(
-                yaxis_title="Cantidad",
-                height=570,
-                margin=dict(l=60, r=35, t=65, b=190),
-                uniformtext_mode="show",
-                uniformtext_minsize=10,
-            )
-            fijar_visibilidad_texto(fig_top)
-            # Mantener la escala desde cero incluso después de hacer clic o arrastrar.
-            # No afecta a los demás gráficos ni a la paginación.
-            max_cantidad = pd.to_numeric(top_pagina["cantidad"], errors="coerce").fillna(0).max()
-            max_cantidad = max(float(max_cantidad), 0.0)
-            fig_top.update_yaxes(
-                range=[0, max_cantidad * 1.28 if max_cantidad > 0 else 1],
-                autorange=False,
-                fixedrange=True,
-                automargin=True,
-            )
-            fig_top.update_xaxes(fixedrange=True)
-            fig_top.update_layout(
-                dragmode=False,
-                clickmode="none",
-                uirevision=f"codigos_pagina_{pagina_actual}",
-                selectionrevision=f"codigos_pagina_{pagina_actual}",
-            )
-            # Sin herramientas de zoom ni selección; conserva el tooltip al pasar el ratón.
-            st.plotly_chart(
-                fig_top,
-                use_container_width=True,
-                theme="streamlit",
-                config={
-                    "responsive": True,
-                    "displaylogo": False,
-                    "displayModeBar": False,
-                    "scrollZoom": False,
-                    "doubleClick": False,
-                    "editable": False,
-                },
-                key="grafico_top_codigos_paginado",
+
+            if df_filtrado.empty:
+                st.info("Seleccione una o mas unidades de negocio")
+                st.stop()
+
+
+            # ============================================================
+            # ENCABEZADO E INDICADORES
+            # ============================================================
+
+            titulo_periodo = formatear_periodo(periodo_filtro)
+
+            titulo_fecha = (
+                " - " + str(fecha_filtro)
+                if fecha_filtro is not None
+                else ""
             )
 
-            anterior, indicador, siguiente = st.columns([1, 3, 1])
-            with anterior:
-                if st.button("◀ Anterior", key="top_codigos_anterior",
-                             disabled=pagina_actual == 0, use_container_width=True):
-                    st.session_state[clave_pagina] -= 1
-                    st.rerun(scope="fragment")
-            with indicador:
-                st.markdown(
-                    f"<p style='text-align:center'>Mostrando {inicio + 1}–"
-                    f"{inicio + len(top_pagina)} de {len(top_codigos)} "
-                    f"(página {pagina_actual + 1} de {total_paginas})</p>",
-                    unsafe_allow_html=True,
+            st.title("📈 REPORTES DE PRODUCCIÓN")
+
+            titulo_unidad = unidad_seleccionada
+
+            st.caption(
+                f"🏢 {titulo_unidad} | "
+                f"📅 {titulo_periodo}{titulo_fecha}"
+            )
+
+            # ============================================================
+            # FILA INDEPENDIENTE: META MENSUAL Y AVANCE ESPERADO
+            # ============================================================
+
+            clave_unidad = normalizar_texto(unidad_seleccionada)
+            meta_mensual = METAS_MENSUALES.get(clave_unidad)
+
+            fecha_actual = datetime.now()
+
+            # Determinar el año y mes seleccionados. Se priorizan las fechas reales
+            # asociadas al periodo y, si no existen, se interpreta el código YYYYMM.
+            fechas_periodo_validas = df_periodo["_fecha_dt"].dropna()
+            if not fechas_periodo_validas.empty:
+                periodos_calendario = fechas_periodo_validas.dt.to_period("M").unique()
+            else:
+                periodos_calendario = []
+
+            if len(periodos_calendario) == 1:
+                anio_periodo = int(periodos_calendario[0].year)
+                mes_periodo = int(periodos_calendario[0].month)
+            elif re.fullmatch(r"\d{6}", str(periodo_filtro).strip()):
+                anio_periodo = int(str(periodo_filtro).strip()[:4])
+                mes_periodo = int(str(periodo_filtro).strip()[4:6])
+            else:
+                # Último recurso: extraer año y mes de un periodo expresado como texto.
+                fecha_periodo = pd.to_datetime(
+                    str(periodo_filtro), errors="coerce", dayfirst=True
                 )
-            with siguiente:
-                if st.button("Siguiente ▶", key="top_codigos_siguiente",
-                             disabled=pagina_actual >= total_paginas - 1,
-                             use_container_width=True):
-                    st.session_state[clave_pagina] += 1
-                    st.rerun(scope="fragment")
+                if pd.isna(fecha_periodo):
+                    st.error(
+                        f"No se pudo identificar el mes y año del periodo "
+                        f"seleccionado: {periodo_filtro}."
+                    )
+                    st.stop()
+                anio_periodo = int(fecha_periodo.year)
+                mes_periodo = int(fecha_periodo.month)
 
-        render_codigos_paginados()
+            dias_mes = calendar.monthrange(anio_periodo, mes_periodo)[1]
+            periodo_seleccionado = (anio_periodo, mes_periodo)
+            periodo_actual = (fecha_actual.year, fecha_actual.month)
 
-    with pesta_tabla:
-        top_codigos_mostrar = top_codigos.copy()
-        top_codigos_mostrar["costo_total"] = (
-            top_codigos_mostrar["costo_total"].round(2)
-        )
+            if periodo_seleccionado < periodo_actual:
+                # Mes ya concluido: considerar todos sus días calendario.
+                dia_transcurrido = dias_mes
+                texto_corte_periodo = "al cierre del mes"
+            elif periodo_seleccionado == periodo_actual:
+                # Mes en curso: considerar únicamente el día actual.
+                dia_transcurrido = fecha_actual.day
+                texto_corte_periodo = f"al día {dia_transcurrido}"
+            else:
+                # Periodo futuro: todavía no hay días transcurridos.
+                dia_transcurrido = 0
+                texto_corte_periodo = "antes del inicio del mes"
 
-        st.dataframe(
-            top_codigos_mostrar,
-            use_container_width=True,
-            hide_index=True,
-        )
+            if meta_mensual is None:
+                st.warning(
+                    f"No se ha configurado una meta mensual fija para "
+                    f"{unidad_seleccionada}."
+                )
+                monto_esperado = 0.0
+                porcentaje_esperado = 0.0
+                porcentaje_avance = 0.0
+            else:
+                monto_esperado = (
+                    (meta_mensual / dias_mes) * dia_transcurrido
+                    if dias_mes > 0 else 0.0
+                )
 
-        descargar_excel(
-            top_codigos_mostrar,
-            f"codigos_actividades_{datetime.now().strftime('%Y%m%d')}.xlsx",
-        )
+                # Porcentaje esperado: monto esperado acumulado / meta mensual.
+                porcentaje_esperado = (
+                    (monto_esperado / meta_mensual) * 100
+                    if meta_mensual > 0 else 0.0
+                )
+
+                # Avance real: costo total del conjunto de datos filtrado / meta mensual.
+                costo_total_filtrado = df_filtrado["costo_total"].sum(skipna=True)
+                porcentaje_avance = (
+                    (costo_total_filtrado / meta_mensual) * 100
+                    if meta_mensual > 0 else 0.0
+                )
+
+            meta_col, monto_dia_col, porcentaje_esperado_col, porcentaje_avance_col = st.columns(4)
+            meta_col.metric(
+                "Meta mensual",
+                f"S/ {meta_mensual:,.2f}" if meta_mensual is not None else "No configurada",
+            )
+            monto_dia_col.metric(
+                f"Monto esperado {texto_corte_periodo}",
+                f"S/ {monto_esperado:,.2f}",
+                help=(
+                    "Meta mensual dividida entre los días calendario del mes "
+                    "y multiplicada por el día transcurrido."
+                ),
+            )
+            porcentaje_esperado_col.metric(
+                "% esperado de la meta",
+                f"{porcentaje_esperado:,.2f}%",
+                help="Monto esperado acumulado al día actual dividido entre la meta mensual.",
+            )
+            porcentaje_avance_col.metric(
+                "% de Avance",
+                f"{porcentaje_avance:,.2f}%",
+                help="Costo total de los registros filtrados dividido entre la meta mensual.",
+            )
+
+            st.divider()
+
+            c1, c2, c3, c4 = st.columns(4)
+
+            c1.metric("Registros", f"{len(df_filtrado):,}")
+
+            c2.metric(
+                "Cantidad total producida",
+                f"{df_filtrado['cantidad'].sum(skipna=True):,.0f}",
+            )
+
+            c3.metric(
+                "Costo total",
+                f"S/ {df_filtrado['costo_total'].sum(skipna=True):,.2f}",
+            )
+
+            cuadrillas_activas = df_filtrado["cuadrilla"].nunique()
+            c4.metric("Cuadrillas activas", f"{cuadrillas_activas:,}")
 
 
-    # ============================================================
-    # REPORTE 7: RESUMEN CUADRILLA POR DÍA
-    # ============================================================
+            # ============================================================
+            # TODOS LOS REPORTES SE MUESTRAN EN LA MISMA PÁGINA
+            # (El selector "Reporte que desea visualizar" fue eliminado)
+            # ============================================================
 
-    st.divider()
-    st.subheader("📊 Resumen cuadrilla por día")
-
-    df_pivote = df_filtrado.dropna(subset=["_fecha_dt"]).copy()
-
-    if df_pivote.empty:
-        st.warning("No hay fechas válidas para generar el resumen.")
-    else:
-        df_pivote["dia"] = df_pivote["_fecha_dt"].dt.strftime("%d/%m/%Y")
-
-        pivote_cantidad = df_pivote.pivot_table(
-            index="cuadrilla",
-            columns="dia",
-            values="cantidad",
-            aggfunc="sum",
-            fill_value=0,
-        )
-
-        st.dataframe(
-            pivote_cantidad,
-            use_container_width=True,
-            height=350,
-        )
-
-        descargar_excel(
-            pivote_cantidad.reset_index(),
-            f"resumen_cuadrilla_dia_{datetime.now().strftime('%Y%m%d')}.xlsx",
-        )
+            # REPORTE: MONTO POR CUADRILLA
+            # Se retiró el reporte duplicado de producción por cuadrilla.
+            # ============================================================
 
 
-    # ============================================================
-    # REPORTE 8: DETALLE COMPLETO
-    # ============================================================
+            # ============================================================
 
-    st.divider()
-    st.subheader("📊 Detalle de registros")
+            st.divider()
+            st.subheader("📊 Monto por cuadrilla")
 
-    st.dataframe(
-        df_filtrado,
-        use_container_width=True,
-        hide_index=True,
-    )
+            monto_cuadrilla = (
+                df_filtrado.groupby("cuadrilla")
+                .agg(
+                    monto=("costo_total", "sum"),
+                    registros=("cantidad", "size"),
+                    cantidad=("cantidad", "sum"),
+                    dias_trabajados=(
+                        "_fecha_dt",
+                        lambda x: x.dropna().dt.normalize().nunique(),
+                    ),
+                )
+                .reset_index()
+                .sort_values("monto", ascending=False)
+            )
 
-    descargar_excel(
-        df_filtrado,
-        f"detalle_produccion_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-    )
+            monto_cuadrilla = monto_cuadrilla[
+                ["cuadrilla", "monto", "registros", "cantidad", "dias_trabajados"]
+            ]
+
+            pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
+
+            with pesta_grafico:
+                fig_monto = px.bar(
+                    monto_cuadrilla,
+                    x="cuadrilla",
+                    y="monto",
+                    color_discrete_sequence=["#d62728"],
+                    text=monto_cuadrilla["monto"].apply(etiqueta_costo),
+                    custom_data=["monto", "cantidad", "registros"],
+                    title="Monto (S/) por cuadrilla",
+                )
+
+                fig_monto.update_traces(
+                    hovertemplate=(
+                        "Cuadrilla: %{x}<br>"
+                        "Monto: S/ %{customdata[0]:,.2f}<br>"
+                        "Cantidad producida: %{customdata[1]:,.0f}<br>"
+                        "Registros: %{customdata[2]}"
+                        "<extra></extra>"
+                    ),
+                    **estilo_barra_con_costo(monto_cuadrilla["monto"]),
+                )
+
+                fig_monto.update_layout(
+                    xaxis_title="Cuadrilla / Técnico",
+                    yaxis=dict(title="Monto (S/)"),
+                    showlegend=False,
+                )
+
+                fijar_visibilidad_texto(fig_monto)
+                mostrar_grafico(fig_monto)
+
+            with pesta_tabla:
+                monto_cuadrilla_mostrar = monto_cuadrilla.copy()
+                monto_cuadrilla_mostrar["monto"] = (
+                    monto_cuadrilla_mostrar["monto"].round(2)
+                )
+
+                st.dataframe(
+                    monto_cuadrilla_mostrar,
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                descargar_excel(
+                    monto_cuadrilla_mostrar,
+                    f"monto_por_cuadrilla_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                )
+
+
+            # ============================================================
+            # REPORTE 4: PRODUCCIÓN POR ZONA
+            # ============================================================
+
+            st.divider()
+            st.subheader("📊 Producción por zona")
+
+            por_zona = (
+                df_filtrado.groupby("zona")
+                .agg(
+                    registros=("cantidad", "size"),
+                    cantidad=("cantidad", "sum"),
+                    costo_total=("costo_total", "sum"),
+                )
+                .reset_index()
+                .sort_values("cantidad", ascending=False)
+            )
+
+            c1, c2 = st.columns([2, 1])
+
+            with c1:
+                fig_zona = px.bar(
+                    por_zona,
+                    x="zona",
+                    y="cantidad",
+                    color="zona",
+                    color_discrete_map={
+                        "UB": "#1f77b4",
+                        "UR": "#ff7f0e",
+                        "R": "#2ca02c",
+                    },
+                    text=por_zona["costo_total"].apply(etiqueta_costo),
+                    custom_data=["costo_total", "registros"],
+                    title="Producción por zona (etiqueta = costo total S/)",
+                )
+
+                fig_zona.update_traces(
+                    hovertemplate=(
+                        "Zona: %{x}<br>"
+                        "Cantidad: %{y:,.0f}<br>"
+                        "Costo total: S/ %{customdata[0]:,.2f}<br>"
+                        "Registros: %{customdata[1]}"
+                        "<extra></extra>"
+                    ),
+                    **estilo_barra_con_costo(por_zona["cantidad"]),
+                )
+
+                fig_zona.update_layout(
+                    showlegend=False,
+                    xaxis_title="Zona",
+                    yaxis_title="Cantidad",
+        
+                    margin=dict(l=10, r=10, t=50, b=10),
+                )
+
+                fijar_visibilidad_texto(fig_zona)
+                mostrar_grafico(fig_zona)
+
+            with c2:
+                por_zona_mostrar = por_zona.copy()
+                por_zona_mostrar["costo_total"] = (
+                    por_zona_mostrar["costo_total"].round(2)
+                )
+
+                st.dataframe(
+                    por_zona_mostrar,
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                descargar_excel(
+                    por_zona_mostrar,
+                    f"produccion_por_zona_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                )
+
+
+            # ============================================================
+            # REPORTE 5: PRODUCCIÓN POR PROCESO
+            # ============================================================
+
+            st.divider()
+            st.subheader("📊 Producción por proceso")
+
+            por_proceso = (
+                df_filtrado.groupby("proceso")
+                .agg(
+                    registros=("cantidad", "size"),
+                    cantidad=("cantidad", "sum"),
+                    costo_total=("costo_total", "sum"),
+                    cuadrillas=("cuadrilla", "nunique"),
+                )
+                .reset_index()
+                .sort_values("cantidad", ascending=False)
+            )
+
+            pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
+
+            with pesta_grafico:
+                fig_proceso = px.bar(
+                    por_proceso,
+                    x="proceso",
+                    y="cantidad",
+                    color="proceso",
+                    text=por_proceso["costo_total"].apply(etiqueta_costo),
+                    custom_data=["costo_total", "registros", "cuadrillas"],
+                    title="Cantidad producida por proceso (etiqueta = costo total S/)",
+                )
+
+                fig_proceso.update_traces(
+                    hovertemplate=(
+                        "Proceso: %{x}<br>"
+                        "Cantidad: %{y:,.0f}<br>"
+                        "Costo total: S/ %{customdata[0]:,.2f}<br>"
+                        "Registros: %{customdata[1]}<br>"
+                        "Cuadrillas: %{customdata[2]}"
+                        "<extra></extra>"
+                    ),
+                    # Los montos deben mostrarse completos también en barras pequeñas.
+                    textposition="outside",
+                    textfont=dict(size=13),
+                    cliponaxis=False,
+                )
+
+                fig_proceso.update_layout(
+                    showlegend=False,
+                    xaxis_title="Proceso",
+                    yaxis_title="Cantidad",
+        
+                    margin=dict(l=10, r=10, t=50, b=10),
+                )
+
+                fijar_visibilidad_texto(fig_proceso)
+                fig_proceso.update_layout(uniformtext_mode="show", uniformtext_minsize=12)
+                mostrar_grafico(fig_proceso)
+
+            with pesta_tabla:
+                por_proceso_mostrar = por_proceso.copy()
+                por_proceso_mostrar["costo_total"] = (
+                    por_proceso_mostrar["costo_total"].round(2)
+                )
+
+                st.dataframe(
+                    por_proceso_mostrar,
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                descargar_excel(
+                    por_proceso_mostrar,
+                    f"produccion_por_proceso_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                )
+
+
+            # ============================================================
+            # REPORTE 6: TODOS LOS CÓDIGOS DE ACTIVIDAD
+            # ============================================================
+
+            st.divider()
+            st.subheader("📊 Códigos y actividades")
+
+            top_codigos = (
+                df_filtrado.groupby(["codigo", "actividad"])
+                .agg(
+                    cantidad=("cantidad", "sum"),
+                    costo_total=("costo_total", "sum"),
+                )
+                .reset_index()
+                .sort_values("cantidad", ascending=False)
+            )
+
+            pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
+
+            with pesta_grafico:
+                # La navegación de este fragmento no reejecuta el dashboard completo.
+                @st.fragment
+                def render_codigos_paginados():
+                    # Navegación por grupos de cinco columnas para evitar etiquetas comprimidas.
+                    columnas_por_pagina = 5
+                    total_paginas = max(1, (len(top_codigos) + columnas_por_pagina - 1) // columnas_por_pagina)
+                    clave_pagina = "pagina_top_codigos_actividad"
+                    if clave_pagina not in st.session_state:
+                        st.session_state[clave_pagina] = 0
+                    st.session_state[clave_pagina] = min(
+                        max(0, st.session_state[clave_pagina]), total_paginas - 1
+                    )
+
+                    pagina_actual = st.session_state[clave_pagina]
+                    inicio = pagina_actual * columnas_por_pagina
+                    top_pagina = top_codigos.iloc[inicio:inicio + columnas_por_pagina].copy()
+                    # Las categorías incorporan el nombre de actividad además del código.
+                    # Identificador posicional: evita unir columnas con códigos repetidos.
+                    top_pagina["_posicion"] = [str(i) for i in range(inicio, inicio + len(top_pagina))]
+
+                    fig_top = px.bar(
+                        top_pagina,
+                        x="_posicion",
+                        y="cantidad",
+                        color_discrete_sequence=["#9467bd"],
+                        text=top_pagina["costo_total"].apply(etiqueta_costo),
+                        custom_data=["codigo", "actividad", "costo_total"],
+                        title="Códigos y actividades (etiqueta = costo total S/)",
+                    )
+                    fig_top.update_traces(
+                        hovertemplate=(
+                            "Código: %{customdata[0]}<br>"
+                            "Actividad: %{customdata[1]}<br>"
+                            "Cantidad: %{y:,.0f}<br>"
+                            "Costo total: S/ %{customdata[2]:,.2f}"
+                            "<extra></extra>"
+                        ),
+                        textposition="outside",
+                        textfont=dict(size=12),
+                        cliponaxis=False,
+                    )
+                    etiquetas = [
+                        str(codigo) + "<br>" + (
+                            "<br>".join(
+                                str(actividad or "Sin actividad")[i:i+24]
+                                for i in range(0, len(str(actividad or "Sin actividad")), 24)
+                            )
+                        )
+                        for codigo, actividad in zip(top_pagina["codigo"], top_pagina["actividad"])
+                    ]
+                    fig_top.update_xaxes(
+                        title="Código y actividad",
+                        tickmode="array",
+                        tickvals=top_pagina["_posicion"].tolist(),
+                        ticktext=etiquetas,
+                        tickangle=0,
+                        tickfont=dict(size=10),
+                        automargin=True,
+                    )
+                    fig_top.update_layout(
+                        yaxis_title="Cantidad",
+                        height=570,
+                        margin=dict(l=60, r=35, t=65, b=190),
+                        uniformtext_mode="show",
+                        uniformtext_minsize=10,
+                    )
+                    fijar_visibilidad_texto(fig_top)
+                    # Mantener la escala desde cero incluso después de hacer clic o arrastrar.
+                    # No afecta a los demás gráficos ni a la paginación.
+                    max_cantidad = pd.to_numeric(top_pagina["cantidad"], errors="coerce").fillna(0).max()
+                    max_cantidad = max(float(max_cantidad), 0.0)
+                    fig_top.update_yaxes(
+                        range=[0, max_cantidad * 1.28 if max_cantidad > 0 else 1],
+                        autorange=False,
+                        fixedrange=True,
+                        automargin=True,
+                    )
+                    fig_top.update_xaxes(fixedrange=True)
+                    fig_top.update_layout(
+                        dragmode=False,
+                        clickmode="none",
+                        uirevision=f"codigos_pagina_{pagina_actual}",
+                        selectionrevision=f"codigos_pagina_{pagina_actual}",
+                    )
+                    # Sin herramientas de zoom ni selección; conserva el tooltip al pasar el ratón.
+                    st.plotly_chart(
+                        fig_top,
+                        use_container_width=True,
+                        theme="streamlit",
+                        config={
+                            "responsive": True,
+                            "displaylogo": False,
+                            "displayModeBar": False,
+                            "scrollZoom": False,
+                            "doubleClick": False,
+                            "editable": False,
+                        },
+                        key="grafico_top_codigos_paginado",
+                    )
+
+                    anterior, indicador, siguiente = st.columns([1, 3, 1])
+                    with anterior:
+                        if st.button("◀ Anterior", key="top_codigos_anterior",
+                                     disabled=pagina_actual == 0, use_container_width=True):
+                            st.session_state[clave_pagina] -= 1
+                            st.rerun(scope="fragment")
+                    with indicador:
+                        st.markdown(
+                            f"<p style='text-align:center'>Mostrando {inicio + 1}–"
+                            f"{inicio + len(top_pagina)} de {len(top_codigos)} "
+                            f"(página {pagina_actual + 1} de {total_paginas})</p>",
+                            unsafe_allow_html=True,
+                        )
+                    with siguiente:
+                        if st.button("Siguiente ▶", key="top_codigos_siguiente",
+                                     disabled=pagina_actual >= total_paginas - 1,
+                                     use_container_width=True):
+                            st.session_state[clave_pagina] += 1
+                            st.rerun(scope="fragment")
+
+                render_codigos_paginados()
+
+            with pesta_tabla:
+                top_codigos_mostrar = top_codigos.copy()
+                top_codigos_mostrar["costo_total"] = (
+                    top_codigos_mostrar["costo_total"].round(2)
+                )
+
+                st.dataframe(
+                    top_codigos_mostrar,
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                descargar_excel(
+                    top_codigos_mostrar,
+                    f"codigos_actividades_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                )
+
+
+            # ============================================================
+            # REPORTE 7: RESUMEN CUADRILLA POR DÍA
+            # ============================================================
+
+            st.divider()
+            st.subheader("📊 Resumen cuadrilla por día")
+
+            df_pivote = df_filtrado.dropna(subset=["_fecha_dt"]).copy()
+
+            if df_pivote.empty:
+                st.warning("No hay fechas válidas para generar el resumen.")
+            else:
+                df_pivote["dia"] = df_pivote["_fecha_dt"].dt.strftime("%d/%m/%Y")
+
+                pivote_cantidad = df_pivote.pivot_table(
+                    index="cuadrilla",
+                    columns="dia",
+                    values="cantidad",
+                    aggfunc="sum",
+                    fill_value=0,
+                )
+
+                st.dataframe(
+                    pivote_cantidad,
+                    use_container_width=True,
+                    height=350,
+                )
+
+                descargar_excel(
+                    pivote_cantidad.reset_index(),
+                    f"resumen_cuadrilla_dia_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                )
+
+
+            # ============================================================
+            # REPORTE 8: DETALLE COMPLETO
+            # ============================================================
+
+            st.divider()
+            st.subheader("📊 Detalle de registros")
+
+            st.dataframe(
+                df_filtrado,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            descargar_excel(
+                df_filtrado,
+                f"detalle_produccion_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            )
