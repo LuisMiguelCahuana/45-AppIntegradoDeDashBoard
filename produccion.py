@@ -387,76 +387,6 @@ def descargar_reporte_materiales(df_detalle, resumen_electro, resumen_menudos):
     )
 
 
-def mostrar_grafico_materiales_paginado(df, titulo, key):
-    """Muestra seis materiales por página y permite recorrer el resto."""
-    if df.empty:
-        st.info("No hay datos para mostrar.")
-        return
-
-    tamano_pagina = 6
-    total_paginas = max(1, (len(df) + tamano_pagina - 1) // tamano_pagina)
-    clave_pagina = f"pagina_{key}"
-    pagina = int(st.session_state.get(clave_pagina, 0))
-    pagina = min(max(pagina, 0), total_paginas - 1)
-    st.session_state[clave_pagina] = pagina
-
-    inicio = pagina * tamano_pagina
-    datos_pagina = df.iloc[inicio:inicio + tamano_pagina].copy()
-
-    fig = px.bar(
-        datos_pagina,
-        x="material",
-        y="cantidad_total",
-        text="cantidad_total",
-        title=titulo,
-    )
-    fig.update_layout(
-        xaxis_title="Material",
-        yaxis_title="Cantidad",
-        xaxis_tickangle=-35,
-        margin=dict(l=55, r=25, t=65, b=125),
-    )
-    fig.update_traces(
-        textposition="outside",
-        cliponaxis=False,
-        hovertemplate="Material: %{x}<br>Cantidad: %{y:,.3f}<extra></extra>",
-    )
-    maximo = pd.to_numeric(datos_pagina["cantidad_total"], errors="coerce").fillna(0).max()
-    fig.update_yaxes(range=[0, float(maximo) * 1.25 if maximo > 0 else 1])
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        config={"displaylogo": False, "scrollZoom": False},
-    )
-
-    anterior, indicador, siguiente = st.columns([1, 3, 1])
-    with anterior:
-        if st.button(
-            "◀ Anterior",
-            key=f"{key}_anterior",
-            disabled=pagina == 0,
-            use_container_width=True,
-        ):
-            st.session_state[clave_pagina] = pagina - 1
-            st.rerun()
-    with indicador:
-        st.markdown(
-            f"<p style='text-align:center'>Mostrando materiales "
-            f"{inicio + 1}–{inicio + len(datos_pagina)} de {len(df)} "
-            f"(página {pagina + 1} de {total_paginas})</p>",
-            unsafe_allow_html=True,
-        )
-    with siguiente:
-        if st.button(
-            "Siguiente ▶",
-            key=f"{key}_siguiente",
-            disabled=pagina >= total_paginas - 1,
-            use_container_width=True,
-        ):
-            st.session_state[clave_pagina] = pagina + 1
-            st.rerun()
-
-
 def render_materiales():
     """Interfaz independiente para consultar y reportar los materiales."""
     st.title("📦 REPORTE DE MATERIALES")
@@ -480,66 +410,47 @@ def render_materiales():
         st.warning("La hoja MATERIALES no contiene registros.")
         return
 
-    # Filtros encadenados: Unidad de negocio -> Periodo -> Zona -> Cuadrilla.
-    # Cada lista se obtiene únicamente de los registros existentes en MATERIALES.
+    # Los filtros de materiales aparecen en el lateral únicamente
+    # cuando el usuario selecciona el módulo Materiales.
     st.sidebar.subheader("📦 Filtros de materiales")
-
-    def opciones_unicas(serie):
-        return sorted(
-            serie.dropna().astype(str).str.strip()
-            .loc[lambda valores: valores.ne("")]
-            .unique().tolist()
-        )
-
-    # 1. Unidad de negocio: selección única, sin opción artificial "TODOS".
-    unidades = opciones_unicas(dfm["unidad_negocio"])
-    if not unidades:
-        st.warning("No hay unidades de negocio registradas en MATERIALES.")
-        return
-
-    unidad_anterior = st.session_state.get("_material_unidad_anterior")
-    if st.session_state.get("material_unidad") not in unidades:
-        st.session_state["material_unidad"] = unidades[0]
-
+    unidades = sorted([x for x in dfm["unidad_negocio"].unique() if x])
+    periodos = sorted([x for x in dfm["periodo"].unique() if x])
     unidad = st.sidebar.selectbox(
-        "🏢 Unidad de negocio",
-        options=unidades,
+        "🏢 Unidad de negocio", ["TODOS"] + unidades,
         key="material_unidad",
     )
-
-    if unidad_anterior is not None and unidad != unidad_anterior:
-        for clave in ("material_periodo", "material_zona", "material_cuadrilla", "material_fecha"):
-            st.session_state.pop(clave, None)
-    st.session_state["_material_unidad_anterior"] = unidad
-
-    df_unidad = dfm[dfm["unidad_negocio"] == unidad].copy()
-
-    # 2. Periodo: solo periodos que realmente existen para la unidad elegida.
-    periodos = opciones_unicas(df_unidad["periodo"])
-    if not periodos:
-        st.warning("La unidad seleccionada no tiene periodos registrados.")
-        return
-    if st.session_state.get("material_periodo") not in periodos:
-        st.session_state["material_periodo"] = periodos[0]
-
     periodo = st.sidebar.selectbox(
-        "📅 Periodo",
-        options=periodos,
-        format_func=formatear_periodo,
+        "📅 Periodo", ["TODOS"] + periodos,
+        format_func=lambda x: "Todos los periodos" if x == "TODOS" else formatear_periodo(x),
         key="material_periodo",
     )
+    cuadrillas = sorted([x for x in dfm["cuadrilla"].unique() if x])
+    cuadrilla = st.sidebar.selectbox(
+        "👷 Cuadrilla", ["TODOS"] + cuadrillas,
+        key="material_cuadrilla",
+    )
+    zonas = sorted([x for x in dfm["zona"].unique() if x])
+    zona = st.sidebar.selectbox(
+        "🗺️ Zona", ["TODAS"] + zonas,
+        key="material_zona",
+    )
+    fechas = sorted(dfm["fecha"].dropna().dt.strftime("%Y-%m-%d").unique().tolist())
+    fecha = st.sidebar.selectbox(
+        "📆 Fecha", ["TODAS"] + fechas,
+        key="material_fecha",
+    )
 
-    periodo_anterior = st.session_state.get("_material_periodo_anterior")
-    if periodo_anterior is not None and periodo != periodo_anterior:
-        for clave in ("material_zona", "material_cuadrilla", "material_fecha"):
-            st.session_state.pop(clave, None)
-    st.session_state["_material_periodo_anterior"] = periodo
-
-    df_periodo = df_unidad[df_unidad["periodo"] == periodo].copy()
-
-    # En Materiales solo se muestran los filtros de Unidad de negocio y Periodo.
-    # Los reportes incluyen todas las zonas, cuadrillas y fechas del periodo elegido.
-    filtrado = df_periodo.copy()
+    filtrado = dfm.copy()
+    if unidad != "TODOS":
+        filtrado = filtrado[filtrado["unidad_negocio"] == unidad]
+    if periodo != "TODOS":
+        filtrado = filtrado[filtrado["periodo"] == periodo]
+    if cuadrilla != "TODOS":
+        filtrado = filtrado[filtrado["cuadrilla"] == cuadrilla]
+    if zona != "TODAS":
+        filtrado = filtrado[filtrado["zona"] == zona]
+    if fecha != "TODAS":
+        filtrado = filtrado[filtrado["fecha"].dt.strftime("%Y-%m-%d") == fecha]
 
     if filtrado.empty:
         st.info("No hay materiales para los filtros seleccionados.")
@@ -555,16 +466,8 @@ def render_materiales():
     st.divider()
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Registros", f"{len(filtrado):,}")
-    #k2.metric("Materiales Electrocentro", f"{filtrado['material electrocentro'].ne('').sum():,}")
-    #k3.metric("Materiales Menudos", f"{filtrado['material menudos global micha'].ne('').sum():,}")
-    k2.metric(
-        "Materiales Electrocentro",
-        f"{filtrado.loc[filtrado['material electrocentro'].astype(str).str.strip().ne(''), 'material electrocentro'].nunique():,}",
-    )
-    k3.metric(
-        "Materiales Menudos",
-        f"{filtrado.loc[filtrado['material menudos global micha'].astype(str).str.strip().ne(''), 'material menudos global micha'].nunique():,}",
-    )
+    k2.metric("Materiales Electrocentro", f"{filtrado['material electrocentro'].ne('').sum():,}")
+    k3.metric("Materiales Menudos", f"{filtrado['material menudos global micha'].ne('').sum():,}")
     k4.metric("Suministros", f"{filtrado.loc[filtrado['suministro'].ne(''), 'suministro'].nunique():,}")
 
     st.subheader("📊 Consumo de materiales de Electrocentro")
@@ -573,11 +476,13 @@ def render_materiales():
     else:
         pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
         with pesta_grafico:
-            mostrar_grafico_materiales_paginado(
-                resumen_electro,
-                "Cantidad utilizada por material",
-                "electrocentro",
+            fig = px.bar(
+                resumen_electro.head(25), x="material", y="cantidad_total",
+                text="cantidad_total", title="Cantidad utilizada por material",
             )
+            fig.update_layout(xaxis_title="Material", yaxis_title="Cantidad")
+            fig.update_traces(textposition="outside", cliponaxis=False)
+            st.plotly_chart(fig, use_container_width=True)
         with pesta_tabla:
             st.dataframe(resumen_electro, use_container_width=True, hide_index=True)
 
@@ -587,121 +492,15 @@ def render_materiales():
     else:
         pesta_grafico_m, pesta_tabla_m = st.tabs(["📊 Gráfico", "📋 Tabla"])
         with pesta_grafico_m:
-            mostrar_grafico_materiales_paginado(
-                resumen_menudos,
-                "Cantidad de menudos utilizada por material",
-                "menudos",
+            fig_m = px.bar(
+                resumen_menudos.head(25), x="material", y="cantidad_total",
+                text="cantidad_total", title="Cantidad de menudos utilizada por material",
             )
+            fig_m.update_layout(xaxis_title="Material", yaxis_title="Cantidad")
+            fig_m.update_traces(textposition="outside", cliponaxis=False)
+            st.plotly_chart(fig_m, use_container_width=True)
         with pesta_tabla_m:
             st.dataframe(resumen_menudos, use_container_width=True, hide_index=True)
-
-    # Reporte adicional 1: cantidad de menudos por zona.
-    st.divider()
-    st.subheader("🗺️ Cantidad de menudos por zona")
-    menudos_con_zona = filtrado[
-        filtrado["material menudos global micha"].astype(str).str.strip().ne("")
-        & filtrado["zona"].astype(str).str.strip().ne("")
-    ].copy()
-    if menudos_con_zona.empty:
-        st.info("No hay consumos de menudos asociados a zonas en los filtros seleccionados.")
-    else:
-        cantidad_zona = (
-            menudos_con_zona.groupby("zona", as_index=False)
-            .agg(
-                cantidad_total=("cantidad menudos", "sum"),
-                registros=("cantidad menudos", "size"),
-                materiales=("material menudos global micha", "nunique"),
-                cuadrillas=("cuadrilla", "nunique"),
-            )
-            .sort_values("cantidad_total", ascending=False)
-        )
-        pesta_zona_grafico, pesta_zona_tabla = st.tabs(
-            ["📊 Gráfico por zona", "📋 Tabla por zona"]
-        )
-        with pesta_zona_grafico:
-            fig_zona_menudos = px.bar(
-                cantidad_zona,
-                x="zona",
-                y="cantidad_total",
-                text="cantidad_total",
-                custom_data=["registros", "materiales", "cuadrillas"],
-                title="Cantidad de menudos utilizada por zona",
-            )
-            fig_zona_menudos.update_traces(
-                textposition="outside",
-                cliponaxis=False,
-                hovertemplate=(
-                    "Zona: %{x}<br>"
-                    "Cantidad: %{y:,.3f}<br>"
-                    "Registros: %{customdata[0]}<br>"
-                    "Materiales: %{customdata[1]}<br>"
-                    "Cuadrillas: %{customdata[2]}"
-                    "<extra></extra>"
-                ),
-            )
-            fig_zona_menudos.update_layout(
-                xaxis_title="Zona",
-                yaxis_title="Cantidad de menudos",
-            )
-            st.plotly_chart(fig_zona_menudos, use_container_width=True)
-        with pesta_zona_tabla:
-            st.dataframe(cantidad_zona, use_container_width=True, hide_index=True)
-
-    # Reporte adicional 2: cantidad de menudos por cuadrilla.
-    st.divider()
-    st.subheader("👷 Cantidad de menudos por cuadrilla")
-    menudos_con_cuadrilla = filtrado[
-        filtrado["material menudos global micha"].astype(str).str.strip().ne("")
-        & filtrado["cuadrilla"].astype(str).str.strip().ne("")
-    ].copy()
-    if menudos_con_cuadrilla.empty:
-        st.info("No hay consumos de menudos asociados a cuadrillas en los filtros seleccionados.")
-    else:
-        cantidad_cuadrilla_menudos = (
-            menudos_con_cuadrilla.groupby("cuadrilla", as_index=False)
-            .agg(
-                cantidad_total=("cantidad menudos", "sum"),
-                registros=("cantidad menudos", "size"),
-                materiales=("material menudos global micha", "nunique"),
-                zonas=("zona", "nunique"),
-            )
-            .sort_values("cantidad_total", ascending=False)
-        )
-        pesta_cuadrilla_grafico, pesta_cuadrilla_tabla = st.tabs(
-            ["📊 Gráfico por cuadrilla", "📋 Tabla por cuadrilla"]
-        )
-        with pesta_cuadrilla_grafico:
-            fig_cuadrilla_menudos = px.bar(
-                cantidad_cuadrilla_menudos,
-                x="cuadrilla",
-                y="cantidad_total",
-                text="cantidad_total",
-                custom_data=["registros", "materiales", "zonas"],
-                title="Cantidad de menudos utilizada por cuadrilla",
-            )
-            fig_cuadrilla_menudos.update_traces(
-                textposition="outside",
-                cliponaxis=False,
-                hovertemplate=(
-                    "Cuadrilla: %{x}<br>"
-                    "Cantidad: %{y:,.3f}<br>"
-                    "Registros: %{customdata[0]}<br>"
-                    "Materiales: %{customdata[1]}<br>"
-                    "Zonas: %{customdata[2]}"
-                    "<extra></extra>"
-                ),
-            )
-            fig_cuadrilla_menudos.update_layout(
-                xaxis_title="Cuadrilla",
-                yaxis_title="Cantidad de menudos",
-            )
-            st.plotly_chart(fig_cuadrilla_menudos, use_container_width=True)
-        with pesta_cuadrilla_tabla:
-            st.dataframe(
-                cantidad_cuadrilla_menudos,
-                use_container_width=True,
-                hide_index=True,
-            )
 
     st.divider()
     st.subheader("📋 Detalle de materiales")
