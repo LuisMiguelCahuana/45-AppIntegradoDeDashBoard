@@ -542,25 +542,15 @@ def render_materiales():
         st.warning("La hoja MATERIALES no contiene registros.")
         return
 
-    # Los filtros se construyen en cascada: Unidad -> Periodo -> Zona -> Cuadrilla.
+    # En el panel lateral solo se muestran Unidad de negocio y Periodo.
     st.sidebar.subheader("📦 Filtros de materiales")
 
     VALOR_SELECCIONE = "Seleccione..."
-    VALOR_TODAS = "Todas"
 
-    def reiniciar_filtros_materiales_desde_unidad():
+    def reiniciar_periodo_materiales():
         st.session_state["material_periodo"] = VALOR_SELECCIONE
-        st.session_state["material_zona"] = VALOR_SELECCIONE
-        st.session_state["material_cuadrilla"] = VALOR_SELECCIONE
 
-    def reiniciar_filtros_materiales_desde_periodo():
-        st.session_state["material_zona"] = VALOR_TODAS
-        st.session_state["material_cuadrilla"] = VALOR_TODAS
-
-    def reiniciar_filtro_materiales_desde_zona():
-        st.session_state["material_cuadrilla"] = VALOR_TODAS
-
-    # 1. Unidad de negocio: selección única y sin opción "TODOS".
+    # 1. Unidad de negocio: selección única y por defecto "Seleccione...".
     unidades = sorted(
         x for x in dfm["unidad_negocio"].dropna().astype(str).str.strip().unique()
         if x
@@ -573,10 +563,10 @@ def render_materiales():
         "🏢 Unidad de negocio",
         options=opciones_unidad,
         key="material_unidad",
-        on_change=reiniciar_filtros_materiales_desde_unidad,
+        on_change=reiniciar_periodo_materiales,
     )
 
-    # Los periodos se obtienen únicamente de los registros de la unidad elegida.
+    # 2. Periodo: únicamente los periodos existentes para la unidad elegida.
     df_unidad = (
         dfm[dfm["unidad_negocio"] == unidad].copy()
         if unidad != VALOR_SELECCIONE
@@ -605,81 +595,6 @@ def render_materiales():
         ),
         key="material_periodo",
         disabled=unidad == VALOR_SELECCIONE,
-        on_change=reiniciar_filtros_materiales_desde_periodo,
-    )
-
-    # 3. Zona: solo las zonas presentes en la unidad y periodo seleccionados.
-    df_periodo = (
-        df_unidad[df_unidad["periodo"] == periodo].copy()
-        if periodo != VALOR_SELECCIONE
-        else df_unidad.iloc[0:0].copy()
-    )
-    zonas = sorted(
-        x for x in df_periodo["zona"].dropna().astype(str).str.strip().unique()
-        if x
-    )
-    opciones_zona = (
-        [VALOR_TODAS] + zonas
-        if periodo != VALOR_SELECCIONE
-        else [VALOR_SELECCIONE]
-    )
-    if st.session_state.get("material_zona") not in opciones_zona:
-        st.session_state["material_zona"] = (
-            VALOR_TODAS if periodo != VALOR_SELECCIONE else VALOR_SELECCIONE
-        )
-
-    zona = st.sidebar.selectbox(
-        "🗺️ Zona",
-        options=opciones_zona,
-        key="material_zona",
-        disabled=periodo == VALOR_SELECCIONE,
-        on_change=reiniciar_filtro_materiales_desde_zona,
-    )
-
-    # 4. Cuadrilla: solo las cuadrillas de la zona elegida.
-    df_zona = (
-        df_periodo[df_periodo["zona"] == zona].copy()
-        if periodo != VALOR_SELECCIONE and zona != VALOR_TODAS
-        else df_periodo.copy()
-    )
-    cuadrillas = sorted(
-        x for x in df_zona["cuadrilla"].dropna().astype(str).str.strip().unique()
-        if x
-    )
-    opciones_cuadrilla = (
-        [VALOR_TODAS] + cuadrillas
-        if periodo != VALOR_SELECCIONE
-        else [VALOR_SELECCIONE]
-    )
-    if st.session_state.get("material_cuadrilla") not in opciones_cuadrilla:
-        st.session_state["material_cuadrilla"] = (
-            VALOR_TODAS if periodo != VALOR_SELECCIONE else VALOR_SELECCIONE
-        )
-
-    cuadrilla = st.sidebar.selectbox(
-        "👷 Cuadrilla",
-        options=opciones_cuadrilla,
-        key="material_cuadrilla",
-        disabled=periodo == VALOR_SELECCIONE,
-    )
-
-    # Aplicar la cadena de filtros antes de ofrecer las fechas disponibles.
-    filtrado = df_zona.copy()
-    if cuadrilla != VALOR_TODAS and cuadrilla != VALOR_SELECCIONE:
-        filtrado = filtrado[filtrado["cuadrilla"] == cuadrilla]
-
-    fechas = sorted(
-        filtrado["fecha"].dropna().dt.strftime("%Y-%m-%d").unique().tolist()
-    )
-    opciones_fecha = ["TODAS"] + fechas
-    if st.session_state.get("material_fecha") not in opciones_fecha:
-        st.session_state["material_fecha"] = "TODAS"
-
-    fecha = st.sidebar.selectbox(
-        "📆 Fecha",
-        opciones_fecha,
-        key="material_fecha",
-        disabled=unidad == VALOR_SELECCIONE or periodo == VALOR_SELECCIONE,
     )
 
     if unidad == VALOR_SELECCIONE:
@@ -688,10 +603,10 @@ def render_materiales():
     if periodo == VALOR_SELECCIONE:
         st.info("Seleccione un periodo para visualizar los materiales.")
         return
-    if fecha != "TODAS":
-        filtrado = filtrado[
-            filtrado["fecha"].dt.strftime("%Y-%m-%d") == fecha
-        ]
+
+    # Se analizan todos los registros del periodo seleccionado. Zona,
+    # Cuadrilla y Fecha ya no son filtros laterales.
+    filtrado = df_unidad[df_unidad["periodo"] == periodo].copy()
 
     if filtrado.empty:
         st.info("No hay materiales para los filtros seleccionados.")
@@ -705,17 +620,22 @@ def render_materiales():
     )
 
     st.divider()
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Registros", f"{len(filtrado):,}")
-    k2.metric("Materiales Electrocentro", f"{filtrado['material electrocentro'].ne('').sum():,}")
-    k3.metric("Materiales Menudos", f"{filtrado['material menudos global micha'].ne('').sum():,}")
-    k4.metric("Suministros", f"{filtrado.loc[filtrado['suministro'].ne(''), 'suministro'].nunique():,}")
-
-    # La paginación se separa por combinación de filtros para que cada
-    # gráfico vuelva a la primera página cuando cambia la consulta.
-    contexto_paginacion = "|".join(
-        str(valor) for valor in (unidad, periodo, zona, cuadrilla, fecha)
+    k1, k2, k3 = st.columns(3)
+    k1.metric(
+        "Suministros",
+        f"{filtrado.loc[filtrado['suministro'].ne(''), 'suministro'].nunique():,}",
     )
+    k2.metric(
+        "Materiales Electrocentro",
+        f"{filtrado['material electrocentro'].ne('').sum():,}",
+    )
+    k3.metric(
+        "Materiales Menudos",
+        f"{filtrado['material menudos global micha'].ne('').sum():,}",
+    )
+
+    # Reiniciar la paginación cuando cambie la unidad o el periodo.
+    contexto_paginacion = f"{unidad}|{periodo}"
 
     st.subheader("📊 Consumo de materiales de Electrocentro")
     if resumen_electro.empty:
