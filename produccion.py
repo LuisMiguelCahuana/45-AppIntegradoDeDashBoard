@@ -611,6 +611,135 @@ def render_materiales():
         with pesta_tabla_m:
             st.dataframe(resumen_menudos, use_container_width=True, hide_index=True)
 
+    # ============================================================
+    # COMPARATIVOS DE CANTIDAD POR ZONA Y POR CUADRILLA
+    # Cada gráfico separa Electrocentro de Menudos Global Micha.
+    # Solo se contabilizan cantidades cuando existe una descripción
+    # del material correspondiente.
+    # ============================================================
+    def resumen_cantidad_por_dimension(datos, columna_dimension):
+        partes = []
+        fuentes = [
+            (
+                "material electrocentro",
+                "cantidad",
+                "Electrocentro",
+            ),
+            (
+                "material menudos global micha",
+                "cantidad menudos",
+                "Menudos Global Micha",
+            ),
+        ]
+
+        for columna_material, columna_cantidad, tipo_material in fuentes:
+            parte = datos[
+                datos[columna_material].astype(str).str.strip().ne("")
+            ][[columna_dimension, columna_material, columna_cantidad]].copy()
+
+            if parte.empty:
+                continue
+
+            parte[columna_dimension] = (
+                parte[columna_dimension]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .replace("", "Sin dato")
+            )
+            parte[columna_cantidad] = pd.to_numeric(
+                parte[columna_cantidad], errors="coerce"
+            ).fillna(0)
+
+            agrupado = (
+                parte.groupby(columna_dimension, as_index=False)[columna_cantidad]
+                .sum()
+                .rename(
+                    columns={
+                        columna_dimension: "dimension",
+                        columna_cantidad: "cantidad",
+                    }
+                )
+            )
+            agrupado["tipo_material"] = tipo_material
+            partes.append(agrupado)
+
+        if not partes:
+            return pd.DataFrame(columns=["dimension", "cantidad", "tipo_material"])
+
+        return pd.concat(partes, ignore_index=True)
+
+    resumen_zona = resumen_cantidad_por_dimension(filtrado, "zona")
+    st.divider()
+    st.subheader("📊 Cantidad por Zona")
+    if resumen_zona.empty:
+        st.info("No hay cantidades de materiales por zona en los filtros seleccionados.")
+    else:
+        fig_zona_materiales = px.bar(
+            resumen_zona,
+            x="dimension",
+            y="cantidad",
+            color="tipo_material",
+            barmode="group",
+            text="cantidad",
+            title="Cantidad por zona: Electrocentro vs. Menudos Global Micha",
+            labels={
+                "dimension": "Zona",
+                "cantidad": "Cantidad",
+                "tipo_material": "Tipo de material",
+            },
+            color_discrete_map={
+                "Electrocentro": "#3498db",
+                "Menudos Global Micha": "#f39c12",
+            },
+        )
+        fig_zona_materiales.update_traces(
+            texttemplate="%{text:,.2f}",
+            textposition="outside",
+            cliponaxis=False,
+        )
+        fig_zona_materiales.update_layout(
+            xaxis_title="Zona",
+            yaxis_title="Cantidad",
+            legend_title="Origen del material",
+        )
+        st.plotly_chart(fig_zona_materiales, use_container_width=True)
+
+    resumen_cuadrilla = resumen_cantidad_por_dimension(filtrado, "cuadrilla")
+    st.subheader("👷 Cantidad por Cuadrilla")
+    if resumen_cuadrilla.empty:
+        st.info("No hay cantidades de materiales por cuadrilla en los filtros seleccionados.")
+    else:
+        fig_cuadrilla_materiales = px.bar(
+            resumen_cuadrilla,
+            x="dimension",
+            y="cantidad",
+            color="tipo_material",
+            barmode="group",
+            text="cantidad",
+            title="Cantidad por cuadrilla: Electrocentro vs. Menudos Global Micha",
+            labels={
+                "dimension": "Cuadrilla",
+                "cantidad": "Cantidad",
+                "tipo_material": "Tipo de material",
+            },
+            color_discrete_map={
+                "Electrocentro": "#3498db",
+                "Menudos Global Micha": "#f39c12",
+            },
+        )
+        fig_cuadrilla_materiales.update_traces(
+            texttemplate="%{text:,.2f}",
+            textposition="outside",
+            cliponaxis=False,
+        )
+        fig_cuadrilla_materiales.update_layout(
+            xaxis_title="Cuadrilla",
+            yaxis_title="Cantidad",
+            legend_title="Origen del material",
+        )
+        st.plotly_chart(fig_cuadrilla_materiales, use_container_width=True)
+
     st.divider()
     st.subheader("📋 Detalle de materiales")
     detalle = filtrado[COLUMNAS_MATERIALES].copy()
