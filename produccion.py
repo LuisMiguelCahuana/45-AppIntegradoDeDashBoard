@@ -1164,7 +1164,7 @@ def render():
             texto_corte_periodo = "antes del inicio del mes"
 
         # ============================================================
-        # INDICADORES PRINCIPALES
+        # PRIMERA FILA: META Y AVANCE ESPERADO/REAL
         # ============================================================
         costo_total_filtrado = df_filtrado["costo_total"].sum(skipna=True)
 
@@ -1173,8 +1173,58 @@ def render():
                 f"No se ha configurado una meta mensual fija para "
                 f"{unidad_seleccionada}."
             )
-            generado_a_la_fecha = 0.0
+            monto_esperado = 0.0
+            porcentaje_esperado = 0.0
             porcentaje_avance = 0.0
+        else:
+            monto_esperado = (
+                (meta_mensual / dias_mes) * dia_transcurrido
+                if dias_mes > 0 else 0.0
+            )
+
+            # Porcentaje esperado: monto esperado acumulado / meta mensual.
+            porcentaje_esperado = (
+                (monto_esperado / meta_mensual) * 100
+                if meta_mensual > 0 else 0.0
+            )
+
+            # Avance real: costo total del conjunto de datos filtrado / meta mensual.
+            costo_total_filtrado = df_filtrado["costo_total"].sum(skipna=True)
+            porcentaje_avance = (
+                (costo_total_filtrado / meta_mensual) * 100
+                if meta_mensual > 0 else 0.0
+            )
+
+        meta_col, monto_dia_col, porcentaje_esperado_col, porcentaje_avance_col = st.columns(4)
+        meta_col.metric(
+            "Meta mensual",
+            f"S/ {meta_mensual:,.2f}" if meta_mensual is not None else "No configurada",
+        )
+        monto_dia_col.metric(
+            f"Monto esperado {texto_corte_periodo}",
+            f"S/ {monto_esperado:,.2f}",
+            help=(
+                "Meta mensual dividida entre los días calendario del mes "
+                "y multiplicada por el día transcurrido."
+            ),
+        )
+        porcentaje_esperado_col.metric(
+            "% esperado de la meta",
+            f"{porcentaje_esperado:,.2f}%",
+            help="Monto esperado acumulado al día actual dividido entre la meta mensual.",
+        )
+        porcentaje_avance_col.metric(
+            "% de Avance",
+            f"{porcentaje_avance:,.2f}%",
+            help="Costo total de los registros filtrados dividido entre la meta mensual.",
+        )
+
+        # ============================================================
+        # SEGUNDA FILA: INDICADORES OPERATIVOS SOLICITADOS
+        # ============================================================
+        if meta_mensual is None:
+            generado_a_la_fecha = 0.0
+            porcentaje_avance_generado = 0.0
         else:
             # Generado a la Fecha = (Meta mensual / días del mes) * días transcurridos.
             generado_a_la_fecha = (
@@ -1183,21 +1233,17 @@ def render():
             )
 
             # % de Avance = (Generado a la Fecha / Meta mensual) * 100.
-            porcentaje_avance = (
+            porcentaje_avance_generado = (
                 (generado_a_la_fecha / meta_mensual) * 100
                 if meta_mensual > 0 else 0.0
             )
 
-        kpi_meta, kpi_costo, kpi_generado, kpi_avance = st.columns(4)
-        kpi_meta.metric(
-            "Meta mensual",
-            f"S/ {meta_mensual:,.2f}" if meta_mensual is not None else "No configurada",
-        )
-        kpi_costo.metric(
+        k2_1, k2_2, k2_3 = st.columns(3)
+        k2_1.metric(
             "Costo total",
             f"S/ {costo_total_filtrado:,.2f}",
         )
-        kpi_generado.metric(
+        k2_2.metric(
             f"Generado a la Fecha ({dia_transcurrido}/{dias_mes} días)",
             f"S/ {generado_a_la_fecha:,.2f}",
             help=(
@@ -1205,9 +1251,9 @@ def render():
                 "del mes y multiplicando el resultado por los días transcurridos."
             ),
         )
-        kpi_avance.metric(
+        k2_3.metric(
             "% de Avance",
-            f"{porcentaje_avance:,.2f}%",
+            f"{porcentaje_avance_generado:,.2f}%",
             help=(
                 "Se calcula dividiendo el Generado a la Fecha entre la Meta mensual "
                 "y multiplicando por 100."
