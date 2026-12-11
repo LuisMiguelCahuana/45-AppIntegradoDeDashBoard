@@ -941,13 +941,6 @@ def render():
     )
     st.sidebar.divider()
 
-    if st.sidebar.button("🔄 Refrescar datos", key="refrescar_produccion", use_container_width=True):
-        cargar_datos.clear()
-        cargar_materiales.clear()
-        st.rerun()
-
-    st.sidebar.caption("La lectura se actualiza cada 30 minutos o al refrescar.")
-
     # Se ejecuta un solo módulo a la vez para mostrar exclusivamente
     # sus filtros en el panel lateral.
     if modulo_seleccionado == "📦 Materiales":
@@ -971,9 +964,28 @@ def render():
         df = None
 
     if df is None:
-        pass
+        st.sidebar.divider()
+        if st.sidebar.button(
+            "🔄 Refrescar datos",
+            key="refrescar_datos_produccion_error",
+            use_container_width=True,
+        ):
+            cargar_datos.clear()
+            st.rerun()
+        st.sidebar.caption("La lectura se actualiza cada 30 minutos o al refrescar.")
+        return
     elif df.empty:
         st.warning("No hay registros en el consolidado todavía.")
+        st.sidebar.divider()
+        if st.sidebar.button(
+            "🔄 Refrescar datos",
+            key="refrescar_datos_produccion_vacio",
+            use_container_width=True,
+        ):
+            cargar_datos.clear()
+            st.rerun()
+        st.sidebar.caption("La lectura se actualiza cada 30 minutos o al refrescar.")
+        return
     else:
         # La fecha original se conserva para los filtros.
         df["_fecha_dt"] = pd.to_datetime(
@@ -1008,22 +1020,20 @@ def render():
             key="filtro_unidad_negocio",
         )
 
-        # No mostrar reportes hasta que se seleccione una sola unidad.
+        # Filtrar por unidad solo cuando exista una selección.
         if unidad_seleccionada == "Seleccione":
-            st.info("Seleccione una unidad de negocio para visualizar la producción.")
-            st.stop()
-
-        # Filtrar los datos únicamente por la unidad seleccionada.
-        df = df[
-            df["unidad_negocio"].astype(str).str.strip() == unidad_seleccionada
-        ].copy()
+            df_unidad = df.iloc[0:0].copy()
+        else:
+            df_unidad = df[
+                df["unidad_negocio"].astype(str).str.strip() == unidad_seleccionada
+            ].copy()
 
         # ------------------------------------------------------------
         # 1. FILTRO POR PERIODO
         # ------------------------------------------------------------
 
         periodos_disponibles = (
-            df["periodo"]
+            df_unidad["periodo"]
             .astype(str)
             .str.strip()
             .replace("", pd.NA)
@@ -1047,112 +1057,40 @@ def render():
                 else formatear_periodo(valor)
             ),
             key="filtro_periodo",
+            disabled=unidad_seleccionada == "Seleccione",
         )
 
-        # No mostrar reportes hasta que se seleccione un único periodo.
+        # Botón exclusivo del módulo Producción, debajo de sus filtros.
+        st.sidebar.divider()
+        if st.sidebar.button(
+            "🔄 Refrescar datos",
+            key="refrescar_datos_produccion",
+            use_container_width=True,
+        ):
+            cargar_datos.clear()
+            st.rerun()
+        st.sidebar.caption("La lectura se actualiza cada 30 minutos o al refrescar.")
+
+        # No mostrar reportes hasta seleccionar unidad y periodo.
+        if unidad_seleccionada == "Seleccione":
+            st.info("Seleccione una unidad de negocio para visualizar la producción.")
+            st.stop()
+
         if periodo_filtro == "Seleccione":
             st.info("Seleccione un periodo para visualizar la producción.")
             st.stop()
 
-        # ------------------------------------------------------------
-        # 2. FILTRO POR FECHA: VALORES ÚNICOS SEGÚN EL PERIODO
-        # ------------------------------------------------------------
-
-        df_periodo = df[
-            df["periodo"].astype(str).str.strip()
+        # Se utilizan todos los registros de la unidad y periodo seleccionados.
+        # Los filtros Fecha, Proceso, Zona y Cuadrilla ya no se muestran.
+        df_periodo = df_unidad[
+            df_unidad["periodo"].astype(str).str.strip()
             == str(periodo_filtro).strip()
         ].copy()
 
-        fechas_disponibles = (
-            df_periodo["fecha"]
-            .dropna()
-            .astype(str)
-            .str.strip()
-        )
-
-        fechas_disponibles = fechas_disponibles[
-            fechas_disponibles != ""
-        ].drop_duplicates().tolist()
-
-        opciones_fecha = ["TODOS"] + sorted(fechas_disponibles)
-
-        fecha_opcion = st.sidebar.selectbox(
-            "📆 Fecha",
-            options=opciones_fecha,
-            index=0,
-        )
-
-        fecha_filtro = None if fecha_opcion == "TODOS" else fecha_opcion
-
-        # ------------------------------------------------------------
-        # 3. FILTROS ADICIONALES
-        # ------------------------------------------------------------
-
-        procesos_disponibles = sorted(
-            df_periodo["proceso"]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .unique()
-        )
-
-        procesos_filtro = st.sidebar.multiselect(
-            "⚙️ Proceso",
-            options=procesos_disponibles,
-            default=procesos_disponibles,
-            format_func=etiqueta_filtro,
-        )
-
-        zonas_disponibles = sorted(
-            df_periodo["zona"]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .unique()
-        )
-
-        zonas_filtro = st.sidebar.multiselect(
-            "🗺️ Zona",
-            options=zonas_disponibles,
-            default=zonas_disponibles,
-            format_func=etiqueta_filtro,
-        )
-
-        cuadrillas_disponibles = sorted(
-            df_periodo["cuadrilla"]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .unique()
-        )
-
-        cuadrillas_filtro = st.sidebar.multiselect(
-            "👷 Cuadrilla / Técnico",
-            options=cuadrillas_disponibles,
-            default=cuadrillas_disponibles,
-            format_func=etiqueta_filtro,
-        )
-
-        # ------------------------------------------------------------
-        # APLICAR FILTROS
-        # ------------------------------------------------------------
-
         df_filtrado = df_periodo.copy()
 
-        if fecha_filtro is not None:
-            df_filtrado = df_filtrado[
-                df_filtrado["fecha"].astype(str).str.strip()
-                == fecha_filtro
-            ]
-
-        df_filtrado = df_filtrado[
-            df_filtrado["proceso"].astype(str).str.strip().isin(procesos_filtro)
-            & df_filtrado["zona"].astype(str).str.strip().isin(zonas_filtro)
-            & df_filtrado["cuadrilla"].astype(str).str.strip().isin(cuadrillas_filtro)
-        ]
-
         if df_filtrado.empty:
-            st.info("Seleccione una o mas unidades de negocio")
+            st.info("No hay registros para la unidad y periodo seleccionados.")
             st.stop()
 
 
@@ -1162,19 +1100,13 @@ def render():
 
         titulo_periodo = formatear_periodo(periodo_filtro)
 
-        titulo_fecha = (
-            " - " + str(fecha_filtro)
-            if fecha_filtro is not None
-            else ""
-        )
-
         st.title("📈 REPORTES DE PRODUCCIÓN")
 
         titulo_unidad = unidad_seleccionada
 
         st.caption(
             f"🏢 {titulo_unidad} | "
-            f"📅 {titulo_periodo}{titulo_fecha}"
+            f"📅 {titulo_periodo}"
         )
 
         # ============================================================
