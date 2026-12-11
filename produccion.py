@@ -1,5 +1,6 @@
 import io
 import re
+import hashlib
 import calendar
 import time
 from datetime import datetime
@@ -387,6 +388,137 @@ def descargar_reporte_materiales(df_detalle, resumen_electro, resumen_menudos):
     )
 
 
+def mostrar_grafico_materiales_paginado(
+    datos,
+    columna_x,
+    columna_y,
+    titulo,
+    clave,
+    titulo_eje_x,
+    titulo_eje_y="Cantidad",
+    columna_color=None,
+    titulo_leyenda=None,
+    colores=None,
+    etiquetas=None,
+    contexto="",
+    tamano_pagina=6,
+):
+    """Muestra un gráfico de barras con un máximo de seis categorías por página."""
+    if datos.empty:
+        return
+
+    grafico_datos = datos.copy()
+    grafico_datos[columna_x] = (
+        grafico_datos[columna_x].fillna("Sin dato").astype(str).str.strip()
+        .replace("", "Sin dato")
+    )
+    grafico_datos[columna_y] = pd.to_numeric(
+        grafico_datos[columna_y], errors="coerce"
+    ).fillna(0)
+
+    # Ordenar las categorías por cantidad total, de mayor a menor.
+    if columna_color:
+        orden_categorias = (
+            grafico_datos.groupby(columna_x)[columna_y]
+            .sum()
+            .sort_values(ascending=False)
+            .index.astype(str)
+            .tolist()
+        )
+    else:
+        grafico_datos = grafico_datos.sort_values(
+            columna_y, ascending=False
+        )
+        orden_categorias = grafico_datos[columna_x].drop_duplicates().tolist()
+
+    total_categorias = len(orden_categorias)
+    total_paginas = max(1, (total_categorias + tamano_pagina - 1) // tamano_pagina)
+
+    # Cada combinación de filtros conserva su propia página; al cambiar filtros
+    # el gráfico comienza nuevamente desde la primera página.
+    contexto_hash = hashlib.md5(str(contexto).encode("utf-8")).hexdigest()[:10]
+    clave_pagina = f"pagina_materiales_{clave}_{contexto_hash}"
+    pagina = int(st.session_state.get(clave_pagina, 0))
+    pagina = min(max(pagina, 0), total_paginas - 1)
+    st.session_state[clave_pagina] = pagina
+
+    inicio = pagina * tamano_pagina
+    categorias_pagina = orden_categorias[inicio:inicio + tamano_pagina]
+    datos_pagina = grafico_datos[
+        grafico_datos[columna_x].isin(categorias_pagina)
+    ].copy()
+
+    argumentos = {
+        "data_frame": datos_pagina,
+        "x": columna_x,
+        "y": columna_y,
+        "text": columna_y,
+        "title": titulo,
+        "labels": etiquetas or {
+            columna_x: titulo_eje_x,
+            columna_y: titulo_eje_y,
+        },
+        "category_orders": {columna_x: categorias_pagina},
+    }
+    if columna_color:
+        argumentos["color"] = columna_color
+        argumentos["barmode"] = "group"
+        if colores:
+            argumentos["color_discrete_map"] = colores
+
+    figura = px.bar(**argumentos)
+    figura.update_traces(
+        texttemplate="%{text:,.2f}",
+        textposition="outside",
+        cliponaxis=False,
+    )
+    figura.update_layout(
+        xaxis_title=titulo_eje_x,
+        yaxis_title=titulo_eje_y,
+        height=480,
+        margin=dict(l=60, r=35, t=70, b=145),
+        uniformtext_minsize=9,
+        uniformtext_mode="hide",
+    )
+    if columna_color and titulo_leyenda:
+        figura.update_layout(legend_title=titulo_leyenda)
+    figura.update_xaxes(tickangle=-35, automargin=True)
+    figura.update_yaxes(automargin=True)
+    st.plotly_chart(figura, use_container_width=True)
+
+    fin = min(inicio + tamano_pagina, total_categorias)
+    if total_paginas > 1:
+        anterior, indicador, siguiente = st.columns([1, 2, 1])
+        with anterior:
+            if st.button(
+                "◀ Anterior",
+                key=f"{clave_pagina}_anterior",
+                disabled=pagina == 0,
+                use_container_width=True,
+            ):
+                st.session_state[clave_pagina] = pagina - 1
+                st.rerun()
+        with indicador:
+            st.markdown(
+                f"<div style='text-align:center; padding-top:7px;'>"
+                f"Mostrando <b>{inicio + 1}–{fin}</b> de <b>{total_categorias}</b> "
+                f"· Página <b>{pagina + 1}</b> de <b>{total_paginas}</b>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with siguiente:
+            if st.button(
+                "Siguiente ▶",
+                key=f"{clave_pagina}_siguiente",
+                disabled=pagina >= total_paginas - 1,
+                use_container_width=True,
+            ):
+                st.session_state[clave_pagina] = pagina + 1
+                st.rerun()
+    else:
+        st.caption(f"Mostrando {total_categorias} de {total_categorias} categorías.")
+
+
 def render_materiales():
     """Interfaz independiente para consultar y reportar los materiales."""
     st.title("📦 REPORTE DE MATERIALES")
@@ -579,19 +711,27 @@ def render_materiales():
     k3.metric("Materiales Menudos", f"{filtrado['material menudos global micha'].ne('').sum():,}")
     k4.metric("Suministros", f"{filtrado.loc[filtrado['suministro'].ne(''), 'suministro'].nunique():,}")
 
+    # La paginación se separa por combinación de filtros para que cada
+    # gráfico vuelva a la primera página cuando cambia la consulta.
+    contexto_paginacion = "|".join(
+        str(valor) for valor in (unidad, periodo, zona, cuadrilla, fecha)
+    )
+
     st.subheader("📊 Consumo de materiales de Electrocentro")
     if resumen_electro.empty:
         st.info("No hay materiales de Electrocentro en los filtros seleccionados.")
     else:
         pesta_grafico, pesta_tabla = st.tabs(["📊 Gráfico", "📋 Tabla"])
         with pesta_grafico:
-            fig = px.bar(
-                resumen_electro.head(25), x="material", y="cantidad_total",
-                text="cantidad_total", title="Cantidad utilizada por material",
+            mostrar_grafico_materiales_paginado(
+                datos=resumen_electro,
+                columna_x="material",
+                columna_y="cantidad_total",
+                titulo="Cantidad utilizada por material",
+                clave="electrocentro",
+                titulo_eje_x="Material",
+                contexto=contexto_paginacion,
             )
-            fig.update_layout(xaxis_title="Material", yaxis_title="Cantidad")
-            fig.update_traces(textposition="outside", cliponaxis=False)
-            st.plotly_chart(fig, use_container_width=True)
         with pesta_tabla:
             st.dataframe(resumen_electro, use_container_width=True, hide_index=True)
 
@@ -601,30 +741,26 @@ def render_materiales():
     else:
         pesta_grafico_m, pesta_tabla_m = st.tabs(["📊 Gráfico", "📋 Tabla"])
         with pesta_grafico_m:
-            fig_m = px.bar(
-                resumen_menudos.head(25), x="material", y="cantidad_total",
-                text="cantidad_total", title="Cantidad de menudos utilizada por material",
+            mostrar_grafico_materiales_paginado(
+                datos=resumen_menudos,
+                columna_x="material",
+                columna_y="cantidad_total",
+                titulo="Cantidad de menudos utilizada por material",
+                clave="menudos",
+                titulo_eje_x="Material",
+                contexto=contexto_paginacion,
             )
-            fig_m.update_layout(xaxis_title="Material", yaxis_title="Cantidad")
-            fig_m.update_traces(textposition="outside", cliponaxis=False)
-            st.plotly_chart(fig_m, use_container_width=True)
         with pesta_tabla_m:
             st.dataframe(resumen_menudos, use_container_width=True, hide_index=True)
 
     # ============================================================
     # COMPARATIVOS DE CANTIDAD POR ZONA Y POR CUADRILLA
-    # Cada gráfico separa Electrocentro de Menudos Global Micha.
-    # Solo se contabilizan cantidades cuando existe una descripción
-    # del material correspondiente.
+    # Cada gráfico identifica el origen del material.
     # ============================================================
     def resumen_cantidad_por_dimension(datos, columna_dimension):
         partes = []
         fuentes = [
-            (
-                "material electrocentro",
-                "cantidad",
-                "Electrocentro",
-            ),
+            ("material electrocentro", "cantidad", "Electrocentro"),
             (
                 "material menudos global micha",
                 "cantidad menudos",
@@ -669,76 +805,54 @@ def render_materiales():
 
         return pd.concat(partes, ignore_index=True)
 
+    colores_origen = {
+        "Electrocentro": "#3498db",
+        "Menudos Global Micha": "#f39c12",
+    }
+    etiquetas_comparativo = {
+        "dimension": "Categoría",
+        "cantidad": "Cantidad",
+        "tipo_material": "Origen del material",
+    }
+
     resumen_zona = resumen_cantidad_por_dimension(filtrado, "zona")
     st.divider()
     st.subheader("📊 Cantidad por Zona")
     if resumen_zona.empty:
         st.info("No hay cantidades de materiales por zona en los filtros seleccionados.")
     else:
-        fig_zona_materiales = px.bar(
-            resumen_zona,
-            x="dimension",
-            y="cantidad",
-            color="tipo_material",
-            barmode="group",
-            text="cantidad",
-            title="Cantidad por zona: Electrocentro vs. Menudos Global Micha",
-            labels={
-                "dimension": "Zona",
-                "cantidad": "Cantidad",
-                "tipo_material": "Tipo de material",
-            },
-            color_discrete_map={
-                "Electrocentro": "#3498db",
-                "Menudos Global Micha": "#f39c12",
-            },
+        mostrar_grafico_materiales_paginado(
+            datos=resumen_zona,
+            columna_x="dimension",
+            columna_y="cantidad",
+            titulo="Cantidad por zona: Electrocentro vs. Menudos Global Micha",
+            clave="zona",
+            titulo_eje_x="Zona",
+            columna_color="tipo_material",
+            titulo_leyenda="Origen del material",
+            colores=colores_origen,
+            etiquetas=etiquetas_comparativo,
+            contexto=contexto_paginacion,
         )
-        fig_zona_materiales.update_traces(
-            texttemplate="%{text:,.2f}",
-            textposition="outside",
-            cliponaxis=False,
-        )
-        fig_zona_materiales.update_layout(
-            xaxis_title="Zona",
-            yaxis_title="Cantidad",
-            legend_title="Origen del material",
-        )
-        st.plotly_chart(fig_zona_materiales, use_container_width=True)
 
     resumen_cuadrilla = resumen_cantidad_por_dimension(filtrado, "cuadrilla")
     st.subheader("👷 Cantidad por Cuadrilla")
     if resumen_cuadrilla.empty:
         st.info("No hay cantidades de materiales por cuadrilla en los filtros seleccionados.")
     else:
-        fig_cuadrilla_materiales = px.bar(
-            resumen_cuadrilla,
-            x="dimension",
-            y="cantidad",
-            color="tipo_material",
-            barmode="group",
-            text="cantidad",
-            title="Cantidad por cuadrilla: Electrocentro vs. Menudos Global Micha",
-            labels={
-                "dimension": "Cuadrilla",
-                "cantidad": "Cantidad",
-                "tipo_material": "Tipo de material",
-            },
-            color_discrete_map={
-                "Electrocentro": "#3498db",
-                "Menudos Global Micha": "#f39c12",
-            },
+        mostrar_grafico_materiales_paginado(
+            datos=resumen_cuadrilla,
+            columna_x="dimension",
+            columna_y="cantidad",
+            titulo="Cantidad por cuadrilla: Electrocentro vs. Menudos Global Micha",
+            clave="cuadrilla",
+            titulo_eje_x="Cuadrilla",
+            columna_color="tipo_material",
+            titulo_leyenda="Origen del material",
+            colores=colores_origen,
+            etiquetas=etiquetas_comparativo,
+            contexto=contexto_paginacion,
         )
-        fig_cuadrilla_materiales.update_traces(
-            texttemplate="%{text:,.2f}",
-            textposition="outside",
-            cliponaxis=False,
-        )
-        fig_cuadrilla_materiales.update_layout(
-            xaxis_title="Cuadrilla",
-            yaxis_title="Cantidad",
-            legend_title="Origen del material",
-        )
-        st.plotly_chart(fig_cuadrilla_materiales, use_container_width=True)
 
     st.divider()
     st.subheader("📋 Detalle de materiales")
