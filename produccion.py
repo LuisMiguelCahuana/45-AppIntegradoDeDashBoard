@@ -1237,7 +1237,7 @@ def render():
                 (generado_a_la_fecha / meta_mensual) * 100
                 if meta_mensual > 0 else 0.0
             )
-
+        st.divider()
         k2_1, k2_2, k2_3 = st.columns(3)
         k2_1.metric(
             "Costo total",
@@ -1260,8 +1260,7 @@ def render():
             ),
         )
 
-        st.divider()
-
+        
         # ============================================================
         # TODOS LOS REPORTES SE MUESTRAN EN LA MISMA PÁGINA
         # (El selector "Reporte que desea visualizar" fue eliminado)
