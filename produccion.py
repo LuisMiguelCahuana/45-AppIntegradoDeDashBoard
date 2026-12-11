@@ -1163,76 +1163,58 @@ def render():
             dia_transcurrido = 0
             texto_corte_periodo = "antes del inicio del mes"
 
+        # ============================================================
+        # INDICADORES PRINCIPALES
+        # ============================================================
+        costo_total_filtrado = df_filtrado["costo_total"].sum(skipna=True)
+
         if meta_mensual is None:
             st.warning(
                 f"No se ha configurado una meta mensual fija para "
                 f"{unidad_seleccionada}."
             )
-            monto_esperado = 0.0
-            porcentaje_esperado = 0.0
+            generado_a_la_fecha = 0.0
             porcentaje_avance = 0.0
         else:
-            monto_esperado = (
+            # Generado a la Fecha = (Meta mensual / días del mes) * días transcurridos.
+            generado_a_la_fecha = (
                 (meta_mensual / dias_mes) * dia_transcurrido
                 if dias_mes > 0 else 0.0
             )
 
-            # Porcentaje esperado: monto esperado acumulado / meta mensual.
-            porcentaje_esperado = (
-                (monto_esperado / meta_mensual) * 100
-                if meta_mensual > 0 else 0.0
-            )
-
-            # Avance real: costo total del conjunto de datos filtrado / meta mensual.
-            costo_total_filtrado = df_filtrado["costo_total"].sum(skipna=True)
+            # % de Avance = (Generado a la Fecha / Meta mensual) * 100.
             porcentaje_avance = (
-                (costo_total_filtrado / meta_mensual) * 100
+                (generado_a_la_fecha / meta_mensual) * 100
                 if meta_mensual > 0 else 0.0
             )
 
-        meta_col, monto_dia_col, porcentaje_esperado_col, porcentaje_avance_col = st.columns(4)
-        meta_col.metric(
+        kpi_meta, kpi_costo, kpi_generado, kpi_avance = st.columns(4)
+        kpi_meta.metric(
             "Meta mensual",
             f"S/ {meta_mensual:,.2f}" if meta_mensual is not None else "No configurada",
         )
-        monto_dia_col.metric(
-            f"Monto esperado {texto_corte_periodo}",
-            f"S/ {monto_esperado:,.2f}",
+        kpi_costo.metric(
+            "Costo total",
+            f"S/ {costo_total_filtrado:,.2f}",
+        )
+        kpi_generado.metric(
+            f"Generado a la Fecha ({dia_transcurrido}/{dias_mes} días)",
+            f"S/ {generado_a_la_fecha:,.2f}",
             help=(
-                "Meta mensual dividida entre los días calendario del mes "
-                "y multiplicada por el día transcurrido."
+                "Se calcula dividiendo la meta mensual entre la cantidad de días "
+                "del mes y multiplicando el resultado por los días transcurridos."
             ),
         )
-        porcentaje_esperado_col.metric(
-            "% esperado de la meta",
-            f"{porcentaje_esperado:,.2f}%",
-            help="Monto esperado acumulado al día actual dividido entre la meta mensual.",
-        )
-        porcentaje_avance_col.metric(
+        kpi_avance.metric(
             "% de Avance",
             f"{porcentaje_avance:,.2f}%",
-            help="Costo total de los registros filtrados dividido entre la meta mensual.",
+            help=(
+                "Se calcula dividiendo el Generado a la Fecha entre la Meta mensual "
+                "y multiplicando por 100."
+            ),
         )
 
         st.divider()
-
-        c1, c2, c3, c4 = st.columns(4)
-
-        c1.metric("Registros", f"{len(df_filtrado):,}")
-
-        c2.metric(
-            "Cantidad total producida",
-            f"{df_filtrado['cantidad'].sum(skipna=True):,.0f}",
-        )
-
-        c3.metric(
-            "Costo total",
-            f"S/ {df_filtrado['costo_total'].sum(skipna=True):,.2f}",
-        )
-
-        cuadrillas_activas = df_filtrado["cuadrilla"].nunique()
-        c4.metric("Cuadrillas activas", f"{cuadrillas_activas:,}")
-
 
         # ============================================================
         # TODOS LOS REPORTES SE MUESTRAN EN LA MISMA PÁGINA
