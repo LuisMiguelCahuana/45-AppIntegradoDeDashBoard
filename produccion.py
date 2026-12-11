@@ -410,47 +410,156 @@ def render_materiales():
         st.warning("La hoja MATERIALES no contiene registros.")
         return
 
-    # Los filtros de materiales aparecen en el lateral únicamente
-    # cuando el usuario selecciona el módulo Materiales.
+    # Los filtros se construyen en cascada: Unidad -> Periodo -> Zona -> Cuadrilla.
     st.sidebar.subheader("📦 Filtros de materiales")
-    unidades = sorted([x for x in dfm["unidad_negocio"].unique() if x])
-    periodos = sorted([x for x in dfm["periodo"].unique() if x])
+
+    VALOR_SELECCIONE = "Seleccione..."
+    VALOR_TODAS = "Todas"
+
+    def reiniciar_filtros_materiales_desde_unidad():
+        st.session_state["material_periodo"] = VALOR_SELECCIONE
+        st.session_state["material_zona"] = VALOR_SELECCIONE
+        st.session_state["material_cuadrilla"] = VALOR_SELECCIONE
+
+    def reiniciar_filtros_materiales_desde_periodo():
+        st.session_state["material_zona"] = VALOR_TODAS
+        st.session_state["material_cuadrilla"] = VALOR_TODAS
+
+    def reiniciar_filtro_materiales_desde_zona():
+        st.session_state["material_cuadrilla"] = VALOR_TODAS
+
+    # 1. Unidad de negocio: selección única y sin opción "TODOS".
+    unidades = sorted(
+        x for x in dfm["unidad_negocio"].dropna().astype(str).str.strip().unique()
+        if x
+    )
+    opciones_unidad = [VALOR_SELECCIONE] + unidades
+    if st.session_state.get("material_unidad") not in opciones_unidad:
+        st.session_state["material_unidad"] = VALOR_SELECCIONE
+
     unidad = st.sidebar.selectbox(
-        "🏢 Unidad de negocio", ["TODOS"] + unidades,
+        "🏢 Unidad de negocio",
+        options=opciones_unidad,
         key="material_unidad",
-    )
-    periodo = st.sidebar.selectbox(
-        "📅 Periodo", ["TODOS"] + periodos,
-        format_func=lambda x: "Todos los periodos" if x == "TODOS" else formatear_periodo(x),
-        key="material_periodo",
-    )
-    cuadrillas = sorted([x for x in dfm["cuadrilla"].unique() if x])
-    cuadrilla = st.sidebar.selectbox(
-        "👷 Cuadrilla", ["TODOS"] + cuadrillas,
-        key="material_cuadrilla",
-    )
-    zonas = sorted([x for x in dfm["zona"].unique() if x])
-    zona = st.sidebar.selectbox(
-        "🗺️ Zona", ["TODAS"] + zonas,
-        key="material_zona",
-    )
-    fechas = sorted(dfm["fecha"].dropna().dt.strftime("%Y-%m-%d").unique().tolist())
-    fecha = st.sidebar.selectbox(
-        "📆 Fecha", ["TODAS"] + fechas,
-        key="material_fecha",
+        on_change=reiniciar_filtros_materiales_desde_unidad,
     )
 
-    filtrado = dfm.copy()
-    if unidad != "TODOS":
-        filtrado = filtrado[filtrado["unidad_negocio"] == unidad]
-    if periodo != "TODOS":
-        filtrado = filtrado[filtrado["periodo"] == periodo]
-    if cuadrilla != "TODOS":
+    # Los periodos se obtienen únicamente de los registros de la unidad elegida.
+    df_unidad = (
+        dfm[dfm["unidad_negocio"] == unidad].copy()
+        if unidad != VALOR_SELECCIONE
+        else dfm.iloc[0:0].copy()
+    )
+    periodos = sorted(
+        (
+            x for x in df_unidad["periodo"].dropna().astype(str).str.strip().unique()
+            if x
+        ),
+        key=lambda valor: (
+            (0, int(valor)) if re.fullmatch(r"\d{6}", valor)
+            else (1, valor.casefold())
+        ),
+    )
+    opciones_periodo = [VALOR_SELECCIONE] + periodos
+    if st.session_state.get("material_periodo") not in opciones_periodo:
+        st.session_state["material_periodo"] = VALOR_SELECCIONE
+
+    periodo = st.sidebar.selectbox(
+        "📅 Periodo",
+        options=opciones_periodo,
+        format_func=lambda valor: (
+            VALOR_SELECCIONE if valor == VALOR_SELECCIONE
+            else formatear_periodo(valor)
+        ),
+        key="material_periodo",
+        disabled=unidad == VALOR_SELECCIONE,
+        on_change=reiniciar_filtros_materiales_desde_periodo,
+    )
+
+    # 3. Zona: solo las zonas presentes en la unidad y periodo seleccionados.
+    df_periodo = (
+        df_unidad[df_unidad["periodo"] == periodo].copy()
+        if periodo != VALOR_SELECCIONE
+        else df_unidad.iloc[0:0].copy()
+    )
+    zonas = sorted(
+        x for x in df_periodo["zona"].dropna().astype(str).str.strip().unique()
+        if x
+    )
+    opciones_zona = (
+        [VALOR_TODAS] + zonas
+        if periodo != VALOR_SELECCIONE
+        else [VALOR_SELECCIONE]
+    )
+    if st.session_state.get("material_zona") not in opciones_zona:
+        st.session_state["material_zona"] = (
+            VALOR_TODAS if periodo != VALOR_SELECCIONE else VALOR_SELECCIONE
+        )
+
+    zona = st.sidebar.selectbox(
+        "🗺️ Zona",
+        options=opciones_zona,
+        key="material_zona",
+        disabled=periodo == VALOR_SELECCIONE,
+        on_change=reiniciar_filtro_materiales_desde_zona,
+    )
+
+    # 4. Cuadrilla: solo las cuadrillas de la zona elegida.
+    df_zona = (
+        df_periodo[df_periodo["zona"] == zona].copy()
+        if periodo != VALOR_SELECCIONE and zona != VALOR_TODAS
+        else df_periodo.copy()
+    )
+    cuadrillas = sorted(
+        x for x in df_zona["cuadrilla"].dropna().astype(str).str.strip().unique()
+        if x
+    )
+    opciones_cuadrilla = (
+        [VALOR_TODAS] + cuadrillas
+        if periodo != VALOR_SELECCIONE
+        else [VALOR_SELECCIONE]
+    )
+    if st.session_state.get("material_cuadrilla") not in opciones_cuadrilla:
+        st.session_state["material_cuadrilla"] = (
+            VALOR_TODAS if periodo != VALOR_SELECCIONE else VALOR_SELECCIONE
+        )
+
+    cuadrilla = st.sidebar.selectbox(
+        "👷 Cuadrilla",
+        options=opciones_cuadrilla,
+        key="material_cuadrilla",
+        disabled=periodo == VALOR_SELECCIONE,
+    )
+
+    # Aplicar la cadena de filtros antes de ofrecer las fechas disponibles.
+    filtrado = df_zona.copy()
+    if cuadrilla != VALOR_TODAS and cuadrilla != VALOR_SELECCIONE:
         filtrado = filtrado[filtrado["cuadrilla"] == cuadrilla]
-    if zona != "TODAS":
-        filtrado = filtrado[filtrado["zona"] == zona]
+
+    fechas = sorted(
+        filtrado["fecha"].dropna().dt.strftime("%Y-%m-%d").unique().tolist()
+    )
+    opciones_fecha = ["TODAS"] + fechas
+    if st.session_state.get("material_fecha") not in opciones_fecha:
+        st.session_state["material_fecha"] = "TODAS"
+
+    fecha = st.sidebar.selectbox(
+        "📆 Fecha",
+        opciones_fecha,
+        key="material_fecha",
+        disabled=unidad == VALOR_SELECCIONE or periodo == VALOR_SELECCIONE,
+    )
+
+    if unidad == VALOR_SELECCIONE:
+        st.info("Seleccione una unidad de negocio para visualizar los materiales.")
+        return
+    if periodo == VALOR_SELECCIONE:
+        st.info("Seleccione un periodo para visualizar los materiales.")
+        return
     if fecha != "TODAS":
-        filtrado = filtrado[filtrado["fecha"].dt.strftime("%Y-%m-%d") == fecha]
+        filtrado = filtrado[
+            filtrado["fecha"].dt.strftime("%Y-%m-%d") == fecha
+        ]
 
     if filtrado.empty:
         st.info("No hay materiales para los filtros seleccionados.")
