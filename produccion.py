@@ -1174,28 +1174,49 @@ def render():
                 f"{unidad_seleccionada}."
             )
             monto_esperado = 0.0
-            porcentaje_esperado = 0.0
             porcentaje_avance = 0.0
+            etiqueta_monto_meta = "Monto para llegar a la meta"
+            valor_monto_meta = "No disponible"
+            color_monto_meta = "#808080"
+            ayuda_monto_meta = "No hay una meta mensual configurada para esta unidad."
         else:
             monto_esperado = (
                 (meta_mensual / dias_mes) * dia_transcurrido
                 if dias_mes > 0 else 0.0
             )
 
-            # Porcentaje esperado: monto esperado acumulado / meta mensual.
-            porcentaje_esperado = (
-                (monto_esperado / meta_mensual) * 100
-                if meta_mensual > 0 else 0.0
-            )
-
             # Avance real: costo total del conjunto de datos filtrado / meta mensual.
-            costo_total_filtrado = df_filtrado["costo_total"].sum(skipna=True)
             porcentaje_avance = (
                 (costo_total_filtrado / meta_mensual) * 100
                 if meta_mensual > 0 else 0.0
             )
 
-        meta_col, monto_dia_col, porcentaje_esperado_col, porcentaje_avance_col = st.columns(4)
+            # Diferencia frente a la meta: un valor positivo indica monto pendiente;
+            # un valor negativo indica que el costo total superó la meta.
+            diferencia_meta = meta_mensual - costo_total_filtrado
+
+            if diferencia_meta > 0:
+                etiqueta_monto_meta = "Monto para llegar a la meta"
+                valor_monto_meta = f"S/ {diferencia_meta:,.2f}"
+                color_monto_meta = "#ff4b4b"
+                ayuda_monto_meta = (
+                    "Meta mensual menos costo total. El importe está pendiente "
+                    "para alcanzar la meta."
+                )
+            elif diferencia_meta < 0:
+                etiqueta_monto_meta = "Monto Superado a la meta"
+                valor_monto_meta = f"S/ {abs(diferencia_meta):,.2f}"
+                color_monto_meta = "#09ab3b"
+                ayuda_monto_meta = (
+                    "El costo total superó la meta mensual por este importe."
+                )
+            else:
+                etiqueta_monto_meta = "Meta alcanzada"
+                valor_monto_meta = "S/ 0.00"
+                color_monto_meta = "#09ab3b"
+                ayuda_monto_meta = "El costo total coincide exactamente con la meta mensual."
+
+        meta_col, monto_dia_col, monto_meta_col, porcentaje_avance_col = st.columns(4)
         meta_col.metric(
             "Meta mensual",
             f"S/ {meta_mensual:,.2f}" if meta_mensual is not None else "No configurada",
@@ -1208,10 +1229,27 @@ def render():
                 "y multiplicada por el día transcurrido."
             ),
         )
-        porcentaje_esperado_col.metric(
-            "% esperado de la meta",
-            f"{porcentaje_esperado:,.2f}%",
-            help="Monto esperado acumulado al día actual dividido entre la meta mensual.",
+        monto_meta_col.markdown(
+            f"""
+            <div title="{ayuda_monto_meta}" style="padding-top: 0.15rem;">
+                <div style="
+                    font-size: 0.875rem;
+                    line-height: 1.25rem;
+                    font-weight: 500;
+                    color: {color_monto_meta};
+                    margin-bottom: 0.25rem;
+                ">{etiqueta_monto_meta}</div>
+                <div style="
+                    font-size: 1.875rem;
+                    line-height: 2.25rem;
+                    font-weight: 400;
+                    letter-spacing: -0.025em;
+                    color: {color_monto_meta};
+                    white-space: nowrap;
+                ">{valor_monto_meta}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
         porcentaje_avance_col.metric(
             "% de Avance",
