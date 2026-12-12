@@ -831,6 +831,30 @@ def render():
 
 
     # ============================================================
+    # NUEVOS INDICADORES - SEGUNDA FILA
+    # ============================================================
+
+    monto_total = pre + cuadrilla
+
+    # Meta proporcional a los días transcurridos del periodo seleccionado.
+    monto_generado = (
+        (meta / dias_mes) * dias_trans
+        if dias_mes and meta
+        else 0
+    )
+
+    porcentaje_alcanzado = (
+        (monto_generado / meta) * 100
+        if meta
+        else 0
+    )
+
+    indicadores_disponibles = bool(
+        periodo_seleccionado
+        and item_seleccionado != "Seleccione item..."
+    )
+
+    # ============================================================
     # KPIs
     # ============================================================
 
@@ -938,6 +962,81 @@ def render():
                         if item_seleccionado != "Seleccione item..."
                         else "-"
                     }
+                </div>
+
+            </div>
+            """
+        )
+
+
+    # ============================================================
+    # SEGUNDA FILA DE INDICADORES (NUEVOS)
+    # ============================================================
+
+    st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
+
+    k5, k6, k7 = st.columns(3)
+
+    with k5:
+
+        render_html(
+            f"""
+            <div class="kpi">
+
+                <div class="kpi-icon">
+                    🧮
+                </div>
+
+                <div class="kpi-title">
+                    Monto Total
+                </div>
+
+                <div class="kpi-value">
+                    {formato_soles(monto_total) if indicadores_disponibles else "-"}
+                </div>
+
+            </div>
+            """
+        )
+
+    with k6:
+
+        render_html(
+            f"""
+            <div class="kpi">
+
+                <div class="kpi-icon">
+                    📅
+                </div>
+
+                <div class="kpi-title">
+                    Monto Generado al día {dias_trans if indicadores_disponibles else "-"}
+                </div>
+
+                <div class="kpi-value">
+                    {formato_soles(monto_generado) if indicadores_disponibles else "-"}
+                </div>
+
+            </div>
+            """
+        )
+
+    with k7:
+
+        render_html(
+            f"""
+            <div class="kpi {clase_avance(porcentaje_alcanzado)}">
+
+                <div class="kpi-icon">
+                    🎯
+                </div>
+
+                <div class="kpi-title">
+                    % Alcanzado
+                </div>
+
+                <div class="kpi-value">
+                    {f"{porcentaje_alcanzado:.1f}%" if indicadores_disponibles else "-"}
                 </div>
 
             </div>
