@@ -196,40 +196,34 @@ def render():
         st.error("No se encontraron fechas válidas en la columna Fecha. Revisa el formato de la hoja.")
         st.stop()
 
-    # El filtro de periodo debe ofrecer exclusivamente fechas existentes en la columna Fecha de Sheets.
-    # Se usan fechas únicas y ordenadas; no se generan fechas intermedias que no estén registradas.
-    fechas_disponibles = sorted(valid_dates.dt.date.unique())
-    fecha_hasta_por_defecto = fechas_disponibles[-1]
-    fecha_desde_por_defecto = fechas_disponibles[0]
+    # El filtro Periodo muestra únicamente los meses/años que existen en Google Sheets.
+    # No se generan meses intermedios ni se selecciona uno automáticamente.
+    meses_disponibles = (
+        valid_dates.dt.to_period("M")
+        .drop_duplicates()
+        .sort_values(ascending=False)
+        .tolist()
+    )
+
+    nombres_meses = [
+        "enero", "febrero", "marzo", "abril", "mayo", "junio",
+        "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+    ]
+
+    def formato_periodo(periodo):
+        return f"{nombres_meses[periodo.month - 1].capitalize()} {periodo.year}"
+
+    opciones_periodo = ["Seleccione..."] + meses_disponibles
 
     with st.sidebar:
         st.header("Filtros")
-        st.caption(
-            f"Fechas disponibles en Sheets: {len(fechas_disponibles)} · "
-            f"Desde {fechas_disponibles[0].strftime('%d/%m/%Y')} "
-            f"hasta {fechas_disponibles[-1].strftime('%d/%m/%Y')}."
+        selected_period = st.selectbox(
+            "Periodo",
+            options=opciones_periodo,
+            index=0,
+            format_func=lambda p: p if isinstance(p, str) else formato_periodo(p),
+            key="dist_periodo_km",
         )
-        col_fecha_desde, col_fecha_hasta = st.columns(2)
-        with col_fecha_desde:
-            start_date = st.selectbox(
-                "Fecha desde",
-                options=fechas_disponibles,
-                index=0,
-                format_func=lambda d: d.strftime("%d/%m/%Y"),
-                key="dist_fecha_desde_filtro",
-            )
-        with col_fecha_hasta:
-            end_date = st.selectbox(
-                "Fecha hasta",
-                options=fechas_disponibles,
-                index=len(fechas_disponibles) - 1,
-                format_func=lambda d: d.strftime("%d/%m/%Y"),
-                key="dist_fecha_hasta_filtro",
-            )
-
-        if start_date > end_date:
-            st.warning("La fecha inicial es posterior a la fecha final. Se intercambiarán para filtrar.")
-            start_date, end_date = end_date, start_date
 
         # Filtros dependientes: Contrato -> Unidad de negocio -> Servicio eléctrico.
         # Al cambiar un filtro padre, se reinician automáticamente los filtros hijos.
@@ -276,8 +270,12 @@ def render():
             load_records.clear()
             st.rerun()
 
-    start_ts = pd.Timestamp(start_date)
-    end_ts = pd.Timestamp(end_date) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+    if selected_period == "Seleccione...":
+        st.info("Seleccione un mes en el filtro Periodo para visualizar los reportes.")
+        st.stop()
+
+    start_ts = selected_period.start_time
+    end_ts = selected_period.end_time
     df = raw[(raw["Fecha"] >= start_ts) & (raw["Fecha"] <= end_ts)].copy()
     if selected_contrato != "Todos":
         df = df[df["Contrato"] == selected_contrato]
@@ -497,7 +495,7 @@ def render():
         st.download_button(
             "⬇️ Descargar reporte Excel",
             data=output.getvalue(),
-            file_name=f"KM_DISTRIBUCION_{start_date}_{end_date}.xlsx",
+            file_name=f"KM_DISTRIBUCION_{selected_period.strftime('%Y_%m')}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
         )
